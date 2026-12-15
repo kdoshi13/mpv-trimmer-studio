@@ -1,0 +1,6 @@
+{
+  "name": "mpv Trimmer Studio",
+  "description": "Interactive 1280x720 OSD simulator, FFmpeg filtergraph inspector, and downloadable modular Lua script (trimmer.lua) for visual multi-segment video editing in mpv.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
