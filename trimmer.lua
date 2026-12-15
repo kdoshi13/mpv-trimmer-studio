@@ -12,11 +12,20 @@
     -filter_complex pipeline (trim/setpts + atrim/asetpts + chained atempo + concat)
   - Audio track cycler (aid), mute (-an) toggle, and persistent OSD export status badge
 
-  Installation:
-    Copy this file into:
+  Portable Installation (recommended):
+    Place mpv.exe, ffmpeg.exe, ffprobe.exe, and ffplay.exe in the same folder:
+      mpv-portable/
+        mpv.exe
+        ffmpeg.exe
+        ffprobe.exe
+        ffplay.exe
+        portable_config/
+          scripts/trimmer.lua
+          script-opts/trimmer.conf  (optional)
+
+    Standard Installation:
       Linux/macOS: ~/.config/mpv/scripts/trimmer.lua
       Windows:     %APPDATA%\mpv\scripts\trimmer.lua
-    Optional config: ~/.config/mpv/script-opts/trimmer.conf
 ]]
 
 local mp      = require("mp")
@@ -45,6 +54,7 @@ local opts = {
     mute_key          = "m",
     audio_cycle_key   = "a",
     export_key        = "ENTER",
+    preview_export_key = "p",
 
     -- Speed controls
     speed_step        = 0.25,
@@ -57,13 +67,16 @@ local opts = {
     snap_threshold_sec       = 0.75,
     skip_excluded_in_preview = true,
     min_section_duration     = 0.05,
+    auto_resolve_portable_bins = true,  -- Auto-find ffmpeg/ffprobe/ffplay next to mpv
+    preview_after_export     = false,   -- Auto-open exported file in ffplay on success
 
     -- Output & FFmpeg encoding
-    output_dir        = "",             -- Empty = same directory as source file
+    output_dir        = "",             -- Empty = same directory as source video (supports ~~exe_dir/exports)
     output_suffix     = "_trimmed",
     output_format     = "",             -- Empty = preserve source extension (fallback: mp4)
     ffmpeg_path       = "ffmpeg",
     ffprobe_path      = "ffprobe",
+    ffplay_path       = "ffplay",
     video_encoder     = "libx264",      -- e.g. libx264, libx265, h264_vaapi, hevc_vaapi
     video_crf         = 18,
     video_preset      = "medium",
@@ -73,6 +86,7 @@ local opts = {
     audio_bitrate     = "192k",
 
     -- Visual theme (ASS BGR hex: BBGGRR)
+    ui_scale           = 1.0,           -- Overall UI scale multiplier (0.5 - 2.5)
     font_name          = "sans-serif",
     panel_bg           = "18130E",      -- Deep slate
     panel_alpha        = "18",          -- Hex alpha (00 = opaque, FF = transparent)
@@ -98,29 +112,33 @@ local opts = {
 options.read_options(opts, "trimmer")
 
 --------------------------------------------------------------------------------
--- 2. Constants & Layout Geometry (Normalized 1280x720 OSD Space)
+-- 2. Constants & Responsive Layout Geometry (Normalized 1280x720 Reference)
 --------------------------------------------------------------------------------
-local OSD_W = 1280
-local OSD_H = 720
+local REF_W = 1280
+local REF_H = 720
 
 local LAYOUT = {
-    panel_x      = 40,
-    panel_y      = 472,
-    panel_w      = 1200,
-    panel_h      = 230,
+    tier         = "full",
+    tight_h      = false,
+    panel_x      = 30,
+    panel_y      = 498,
+    panel_w      = 1220,
+    panel_h      = 206,
 
-    track_x      = 60,
-    track_w      = 1160,
-    ruler_y      = 516,
+    track_x      = 48,
+    track_w      = 1184,
+    row_info_y   = 510,
+    info_h       = 22,
+    ruler_y      = 536,
     ruler_h      = 18,
-    timeline_y   = 536,
-    timeline_h   = 50,
+    timeline_y   = 556,
+    timeline_h   = 48,
 
-    row_info_y   = 484,
-    row_ctrl_y   = 600,
-    row_ctrl_h   = 38,
-    row_speed_y  = 648,
-    row_speed_h  = 38,
+    ctrl_y       = 612,
+    btn_h        = 36,
+    row_gap      = 8,
+    btn_gap      = 6,
+    btn_rows     = 2,
 
     handle_hit_w = 9,
 }
@@ -129,12 +147,12 @@ local LAYOUT = {
 -- 3. Runtime State
 --------------------------------------------------------------------------------
 local main_overlay   = mp.create_osd_overlay("ass-events")
-main_overlay.res_x   = OSD_W
-main_overlay.res_y   = OSD_H
+main_overlay.res_x   = REF_W
+main_overlay.res_y   = REF_H
 
 local status_overlay = mp.create_osd_overlay("ass-events")
-status_overlay.res_x = OSD_W
-status_overlay.res_y = OSD_H
+status_overlay.res_x = REF_W
+status_overlay.res_y = REF_H
 
 local state = {
     active             = false,
@@ -142,6 +160,13 @@ local state = {
     time_pos           = 0,
     paused             = false,
     filepath           = nil,
+
+    -- Dynamic aspect-correct virtual OSD dimensions (1:1 square pixels)
+    canvas_w           = REF_W,
+    canvas_h           = REF_H,
+    osd_w              = REF_W,
+    osd_h              = REF_H,
+    ui_scale           = 1.0,
 
     -- Multi-section data
     sections           = {},
@@ -170,9 +195,11 @@ local state = {
     export_start_wall  = 0,
     export_mode        = "",
     export_out_path    = "",
+    last_export_path   = nil,
     export_status      = nil,       -- "running" | "success" | "error" | nil
     export_message     = "",
     export_clear_timer = nil,
+    initialized_path   = nil,
 
     -- Pointer / Interaction
     mouse_x            = -1,
@@ -184,6 +211,180 @@ local state = {
 
 local forced_bindings = {}
 local render_scheduled = false
+
+--------------------------------------------------------------------------------
+-- 3B. Portable Binary & Double-Click Path Resolution
+--------------------------------------------------------------------------------
+local IS_WINDOWS = (package.config:sub(1, 1) == "\\") or (mp.get_property_native("platform") == "windows")
+local EXE_EXT = IS_WINDOWS and ".exe" or ""
+
+local function strip_trailing_sep(p)
+    if not p then return "" end
+    -- Preserve root paths like "/" or "C:\"
+    if p == "/" or p:match("^%a:[/\\]$") then return p end
+    return (p:gsub("[/\\]+$", ""))
+end
+
+local function parent_dir(p)
+    local clean = strip_trailing_sep(p)
+    if clean == "" then return nil end
+    local dir, _ = utils.split_path(clean)
+    dir = strip_trailing_sep(dir)
+    if dir == "" or dir == clean then return nil end
+    return dir
+end
+
+local function file_exists(p)
+    if not p or p == "" then return false end
+    local info = utils.file_info(p)
+    return info ~= nil and not info.is_dir
+end
+
+local function expand_mpv_path(p)
+    if not p or p == "" then return nil end
+    local expanded = mp.command_native({ "expand-path", p })
+    if not expanded or expanded == "" or expanded:sub(1, 2) == "~~" then
+        return nil
+    end
+    return strip_trailing_sep(expanded)
+end
+
+local function collect_portable_search_dirs()
+    local dirs = {}
+    local seen = {}
+    local function add_dir(d)
+        if not d or d == "" then return end
+        local norm = strip_trailing_sep(d)
+        local key = IS_WINDOWS and norm:lower() or norm
+        if norm ~= "" and not seen[key] then
+            seen[key] = true
+            table.insert(dirs, norm)
+        end
+    end
+
+    -- 1. Exact directory containing mpv executable (mpv.exe)
+    local exe_dir = expand_mpv_path("~~exe_dir/")
+    add_dir(exe_dir)
+
+    -- 2. Portable root derived from portable_config (~~/) parent directory
+    local cfg_dir = expand_mpv_path("~~/")
+    local cfg_parent = parent_dir(cfg_dir)
+    add_dir(cfg_parent)
+    add_dir(cfg_dir)
+
+    -- 3. Parent directories of trimmer.lua (handles portable_config/scripts/trimmer.lua)
+    local script_dir = mp.get_script_directory()
+    if script_dir and script_dir ~= "" then
+        local cur = strip_trailing_sep(script_dir)
+        for _ = 1, 4 do
+            add_dir(cur)
+            local p = parent_dir(cur)
+            if not p then break end
+            cur = p
+        end
+    end
+
+    -- 4. Common nested binary folders inside portable root / exe_dir
+    local roots = { exe_dir, cfg_parent }
+    for _, root in ipairs(roots) do
+        if root then
+            add_dir(utils.join_path(root, "bin"))
+            add_dir(utils.join_path(root, "ffmpeg"))
+            add_dir(utils.join_path(root, utils.join_path("ffmpeg", "bin")))
+        end
+    end
+
+    return dirs
+end
+
+local function resolve_portable_binary(configured, default_name)
+    local cfg = configured or default_name
+
+    -- If user supplied an explicit path (including ~~exe_dir/...), honor it
+    if cfg:find("[/\\]") or cfg:sub(1, 2) == "~~" then
+        local exp = cfg:sub(1, 2) == "~~" and expand_mpv_path(cfg) or cfg
+        if exp and file_exists(exp) then
+            return exp, true
+        end
+        if exp and IS_WINDOWS and not exp:lower():match("%.exe$") and file_exists(exp .. ".exe") then
+            return exp .. ".exe", true
+        end
+        return exp or cfg, false
+    end
+
+    if opts.auto_resolve_portable_bins then
+        local names = {}
+        if IS_WINDOWS then
+            local base = cfg:gsub("%.[eE][xX][eE]$", "")
+            table.insert(names, base .. ".exe")
+            table.insert(names, base)
+        else
+            table.insert(names, cfg)
+        end
+
+        for _, dir in ipairs(collect_portable_search_dirs()) do
+            for _, bin_name in ipairs(names) do
+                local candidate = utils.join_path(dir, bin_name)
+                if file_exists(candidate) then
+                    return candidate, true
+                end
+            end
+        end
+    end
+
+    -- Fallback to system PATH
+    return (IS_WINDOWS and not cfg:lower():match("%.exe$") and (cfg .. EXE_EXT)) or cfg, false
+end
+
+local resolved_bins = {
+    ffmpeg  = opts.ffmpeg_path,
+    ffprobe = opts.ffprobe_path,
+    ffplay  = opts.ffplay_path,
+    portable_count = 0,
+}
+
+local function init_portable_binaries()
+    local f_path, f_local = resolve_portable_binary(opts.ffmpeg_path, "ffmpeg")
+    local p_path, p_local = resolve_portable_binary(opts.ffprobe_path, "ffprobe")
+    local y_path, y_local = resolve_portable_binary(opts.ffplay_path, "ffplay")
+
+    resolved_bins.ffmpeg  = f_path
+    resolved_bins.ffprobe = p_path
+    resolved_bins.ffplay  = y_path
+    resolved_bins.portable_count = (f_local and 1 or 0) + (p_local and 1 or 0) + (y_local and 1 or 0)
+
+    msg.info(string.format("trimmer.lua binaries: ffmpeg=%s (%s), ffprobe=%s (%s), ffplay=%s (%s)",
+        f_path, f_local and "portable" or "PATH",
+        p_path, p_local and "portable" or "PATH",
+        y_path, y_local and "portable" or "PATH"
+    ))
+end
+
+init_portable_binaries()
+
+local function is_uri(p)
+    return p ~= nil and p:match("^%a%a+://") ~= nil
+end
+
+local function is_absolute_path(p)
+    if not p or p == "" then return false end
+    return p:match("^/") ~= nil
+        or p:match("^%a:[/\\]") ~= nil
+        or p:match("^\\\\") ~= nil
+end
+
+local function resolve_media_path()
+    local raw = mp.get_property("path")
+    if not raw or raw == "" then return nil end
+    if is_uri(raw) then return raw end
+    if not is_absolute_path(raw) then
+        local wd = mp.get_property("working-directory")
+        if wd and wd ~= "" then
+            raw = utils.join_path(wd, raw)
+        end
+    end
+    return raw
+end
 
 --------------------------------------------------------------------------------
 -- 4. Utility & Formatting Helpers
@@ -241,6 +442,17 @@ local function format_time(sec, show_ms)
     end
 end
 
+local function format_time_short(sec)
+    if not sec or sec < 0 then sec = 0 end
+    local hrs  = math.floor(sec / 3600)
+    local mins = math.floor((sec % 3600) / 60)
+    local secs = math.floor(sec % 60)
+    if hrs > 0 then
+        return string.format("%d:%02d:%02d", hrs, mins, secs)
+    end
+    return string.format("%02d:%02d", mins, secs)
+end
+
 local function format_speed(spd)
     if math.abs(spd - math.floor(spd * 10 + 0.5) / 10) < 0.005 then
         return string.format("%.1fx", spd)
@@ -250,8 +462,108 @@ end
 
 local function truncate_text(str, max_len)
     if not str then return "" end
+    if max_len < 5 then max_len = 5 end
     if #str <= max_len then return str end
     return "..." .. string.sub(str, #str - max_len + 4)
+end
+
+local function compute_canvas()
+    local ow, oh = mp.get_osd_size()
+    if not ow or not oh or ow <= 0 or oh <= 0 then
+        ow = mp.get_property_number("osd-width", REF_W) or REF_W
+        oh = mp.get_property_number("osd-height", REF_H) or REF_H
+    end
+    if ow <= 0 then ow = REF_W end
+    if oh <= 0 then oh = REF_H end
+
+    local user_scale = clamp(tonumber(opts.ui_scale) or 1.0, 0.5, 2.5)
+    local hidpi      = clamp(mp.get_property_number("display-hidpi-scale", 1.0) or 1.0, 1.0, 3.0)
+    local ref_scale  = math.min(ow / REF_W, oh / REF_H) * user_scale
+
+    -- Keep text and buttons crisp & clickable on small windows (including 125%/150%/200% HiDPI)
+    -- instead of shrinking to unreadable text, while guaranteeing the dock fits inside tiny windows.
+    local scale = math.max(ref_scale, 0.90 * hidpi * user_scale)
+    local max_scale_w = ow / 330
+    local max_scale_h = oh / 215
+    local fit_limit = math.min(max_scale_w, max_scale_h)
+    scale = math.min(scale, math.max(0.35, fit_limit))
+
+    local cw = math.max(240, math.floor(ow / scale + 0.5))
+    local ch = math.max(190, math.floor(oh / scale + 0.5))
+    return cw, ch, ow, oh, scale
+end
+
+local function compute_layout()
+    local cw, ch, ow, oh, scale = compute_canvas()
+    state.canvas_w = cw
+    state.canvas_h = ch
+    state.osd_w    = ow
+    state.osd_h    = oh
+    state.ui_scale = scale
+
+    local margin_x = cw < 560 and 8 or (cw < 960 and 12 or 24)
+    local margin_y = ch < 320 and 6 or (ch < 500 and 10 or 16)
+    local max_panel_w = 1220
+    local panel_w = math.min(cw - margin_x * 2, max_panel_w)
+    if panel_w < 240 then panel_w = math.max(200, cw - 8) end
+    local panel_x = math.floor((cw - panel_w) / 2)
+
+    local tier = "full"
+    if panel_w < 580 then
+        tier = "mini"
+    elseif panel_w < 960 then
+        tier = "compact"
+    end
+
+    local pad_x   = tier == "mini" and 8 or (tier == "compact" and 12 or 18)
+    local tight_h = (ch < 330)
+    local pad_y   = tight_h and 7 or (tier == "mini" and 9 or 12)
+
+    local info_h     = tight_h and 17 or (tier == "mini" and 19 or 22)
+    local ruler_h    = tight_h and 13 or (tier == "full" and 18 or 15)
+    local timeline_h = tight_h and 32 or (tier == "full" and 48 or (tier == "compact" and 40 or 36))
+    local btn_h      = tight_h and 26 or (tier == "full" and 36 or (tier == "compact" and 32 or 30))
+    local row_gap    = tight_h and 4 or (tier == "full" and 8 or 6)
+    local btn_gap    = tier == "mini" and 4 or (tier == "compact" and 5 or 6)
+    local btn_rows   = (tier == "mini") and 3 or 2
+
+    local panel_h = pad_y * 2
+        + info_h + 4
+        + ruler_h + 2
+        + timeline_h + row_gap
+        + btn_rows * btn_h + (btn_rows - 1) * row_gap
+    local panel_y = math.max(margin_y, ch - panel_h - margin_y)
+
+    local track_x    = panel_x + pad_x
+    local track_w    = math.max(120, panel_w - pad_x * 2)
+    local row_info_y = panel_y + pad_y
+    local ruler_y    = row_info_y + info_h + 4
+    local timeline_y = ruler_y + ruler_h + 2
+    local ctrl_y     = timeline_y + timeline_h + row_gap
+
+    LAYOUT = {
+        tier         = tier,
+        tight_h      = tight_h,
+        panel_x      = panel_x,
+        panel_y      = panel_y,
+        panel_w      = panel_w,
+        panel_h      = panel_h,
+        track_x      = track_x,
+        track_w      = track_w,
+        row_info_y   = row_info_y,
+        info_h       = info_h,
+        ruler_y      = ruler_y,
+        ruler_h      = ruler_h,
+        timeline_y   = timeline_y,
+        timeline_h   = timeline_h,
+        ctrl_y       = ctrl_y,
+        btn_h        = btn_h,
+        row_gap      = row_gap,
+        btn_gap      = btn_gap,
+        btn_rows     = btn_rows,
+        handle_hit_w = tier == "mini" and 8 or 9,
+    }
+    return LAYOUT
 end
 
 local function time_to_x(t)
@@ -268,12 +580,15 @@ end
 
 local function get_mouse_osd()
     local mx, my = mp.get_mouse_pos()
-    local ww = mp.get_property_number("osd-width", OSD_W)
-    local wh = mp.get_property_number("osd-height", OSD_H)
-    if not mx or not my or not ww or not wh or ww <= 0 or wh <= 0 then
+    local ww, wh = mp.get_osd_size()
+    if not ww or not wh or ww <= 0 or wh <= 0 then
+        ww = mp.get_property_number("osd-width", state.osd_w) or state.osd_w
+        wh = mp.get_property_number("osd-height", state.osd_h) or state.osd_h
+    end
+    if not mx or not my or ww <= 0 or wh <= 0 then
         return -1, -1
     end
-    return (mx / ww) * OSD_W, (my / wh) * OSD_H
+    return (mx / ww) * state.canvas_w, (my / wh) * state.canvas_h
 end
 
 local function find_nearest_keyframe(t)
@@ -323,7 +638,17 @@ end
 local function build_unique_output_path()
     local src = state.filepath or "video.mp4"
     local src_dir, base, src_ext = split_path(src)
-    local out_dir = (opts.output_dir ~= "" and opts.output_dir) or src_dir
+    local out_dir = src_dir
+    if opts.output_dir and opts.output_dir ~= "" then
+        if opts.output_dir:sub(1, 2) == "~~" then
+            out_dir = expand_mpv_path(opts.output_dir) or src_dir
+        elseif not is_absolute_path(opts.output_dir) then
+            local exe_dir = expand_mpv_path("~~exe_dir/")
+            out_dir = exe_dir and utils.join_path(exe_dir, opts.output_dir) or opts.output_dir
+        else
+            out_dir = opts.output_dir
+        end
+    end
     local ext = (opts.output_format ~= "" and opts.output_format) or src_ext
     ext = ext:gsub("^%.", "")
 
@@ -643,13 +968,13 @@ end
 local function probe_keyframes(filepath)
     abort_keyframe_probe()
     state.keyframes = {}
-    if not filepath or filepath == "" or filepath:match("^%a+://") then
+    if not filepath or filepath == "" or is_uri(filepath) then
         return
     end
 
     state.kf_probing = true
     local args = {
-        opts.ffprobe_path,
+        resolved_bins.ffprobe,
         "-v", "error",
         "-select_streams", "v",
         "-skip_frame", "nokey",
@@ -733,7 +1058,7 @@ local function build_export_command(kept, out_path)
     if can_use_fast_copy(kept) then
         local sec = kept[1]
         local args = {
-            opts.ffmpeg_path,
+            resolved_bins.ffmpeg,
             "-y",
             "-ss", string.format("%.6f", sec.start_time),
             "-to", string.format("%.6f", sec.end_time),
@@ -801,7 +1126,7 @@ local function build_export_command(kept, out_path)
     end
 
     local filter_complex = table.concat(chains, ";")
-    local args = { opts.ffmpeg_path, "-y" }
+    local args = { resolved_bins.ffmpeg, "-y" }
 
     if is_vaapi then
         table.insert(args, "-vaapi_device")
@@ -876,6 +1201,30 @@ local function cancel_export()
     end
 end
 
+local function preview_last_export()
+    if not state.last_export_path or not file_exists(state.last_export_path) then
+        mp.osd_message("No exported file ready to preview", 1.8)
+        return
+    end
+    local args = {
+        resolved_bins.ffplay,
+        "-autoexit",
+        "-window_title", "mpv Trimmer Preview",
+        state.last_export_path,
+    }
+    mp.command_native_async({
+        name          = "subprocess",
+        playback_only = false,
+        detach        = true,
+        args          = args,
+    }, function(success, _, err)
+        if not success then
+            msg.warn("ffplay preview failed: " .. tostring(err))
+        end
+    end)
+    mp.osd_message("Opening export in ffplay...", 1.5)
+end
+
 local export_ticker = mp.add_periodic_timer(0.25, function()
     if state.export_running then
         render_status_badge()
@@ -889,7 +1238,10 @@ local function run_export()
         return
     end
     if not state.filepath or state.filepath == "" then
-        mp.osd_message("No active media file to export", 2)
+        state.filepath = resolve_media_path()
+    end
+    if not state.filepath or state.filepath == "" or is_uri(state.filepath) then
+        mp.osd_message("No local media file to export", 2)
         return
     end
 
@@ -932,9 +1284,13 @@ local function run_export()
 
         local elapsed = mp.get_time() - state.export_start_wall
         if success and result and result.status == 0 then
-            state.export_status  = "success"
-            state.export_message = string.format("Export Complete (%s · %.1fs)", mode_label, elapsed)
+            state.last_export_path = out_path
+            state.export_status    = "success"
+            state.export_message   = string.format("Export Complete (%s · %.1fs)", mode_label, elapsed)
             msg.info("Export succeeded: " .. out_path)
+            if opts.preview_after_export then
+                preview_last_export()
+            end
             state.export_clear_timer = mp.add_timeout(8, clear_export_status)
         else
             state.export_status  = "error"
@@ -953,18 +1309,20 @@ end
 -- 9. Modular ASS Drawing & Hit-Box Helpers
 --------------------------------------------------------------------------------
 local function draw_rect(ass, x, y, w, h, fill, alpha, radius, border_color, border_w)
+    if w <= 0 or h <= 0 then return end
     ass:new_event()
     ass:pos(0, 0)
     local bw = border_w or 0
     local bc = border_color or opts.panel_border
     local ba = bw > 0 and "00" or "FF"
     ass:append(string.format(
-        "{\\an7\\bord%d\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
+        "{\\an7\\bord%.1f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
         bw, fill or opts.panel_bg, alpha or "00", bc, ba
     ))
     ass:draw_start()
-    if radius and radius > 0 then
-        ass:round_rect_cw(x, y, x + w, y + h, radius)
+    local r = radius and math.min(radius, math.floor(w / 2), math.floor(h / 2)) or 0
+    if r >= 1 then
+        ass:round_rect_cw(x, y, x + w, y + h, r)
     else
         ass:rect_cw(x, y, x + w, y + h)
     end
@@ -974,11 +1332,12 @@ end
 local function draw_text(ass, x, y, text, size, color, align, bold, alpha)
     ass:new_event()
     ass:pos(x, y)
+    local fs = math.max(9, math.floor((size or 14) + 0.5))
     ass:append(string.format(
         "{\\an%d\\fn%s\\fs%d\\b%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&}%s",
         align or 7,
         opts.font_name,
-        size or 16,
+        fs,
         bold and 1 or 0,
         color or opts.text_color,
         alpha or "00",
@@ -1023,25 +1382,56 @@ local function draw_button(ass, id, x, y, w, h, label, cfg)
         border_col = opts.text_muted
     end
 
-    draw_rect(ass, x, y, w, h, fill, "08", 5, border_col, 1)
-    draw_text(ass, x + w / 2, y + h / 2, label, cfg.font_size or 14, text_col, 5, cfg.bold or cfg.active or cfg.variant == "primary")
+    draw_rect(ass, x, y, w, h, fill, "08", 4, border_col, 1)
+    draw_text(ass, x + w / 2, y + h / 2, label, cfg.font_size or 13, text_col, 5, cfg.bold or cfg.active or cfg.variant == "primary")
 
     if not cfg.disabled and cfg.on_click then
         register_hitbox(id, x, y, w, h, cfg.on_click)
     end
 end
 
+local function layout_button_row(ass, items, start_x, y, total_w, h, gap, font_size)
+    local count = #items
+    if count == 0 then return end
+    local total_weight = 0
+    for _, item in ipairs(items) do
+        total_weight = total_weight + (item.weight or 1)
+    end
+    local avail_w = math.max(count * 12, total_w - gap * (count - 1))
+    local cur_x = start_x
+    for i, item in ipairs(items) do
+        local w
+        if i == count then
+            w = math.max(12, (start_x + total_w) - cur_x)
+        else
+            w = math.max(12, math.floor(avail_w * ((item.weight or 1) / total_weight) + 0.5))
+        end
+        draw_button(ass, item.id, cur_x, y, w, h, item.label, {
+            active       = item.active,
+            active_color = item.active_color,
+            active_text  = item.active_text,
+            disabled     = item.disabled,
+            variant      = item.variant,
+            bold         = item.bold,
+            font_size    = item.font_size or font_size,
+            on_click     = item.on_click,
+        })
+        cur_x = cur_x + w + gap
+    end
+end
+
 local function draw_excluded_hatch(ass, x, y, w, h)
-    if w < 10 then return end
+    if w < 8 or h < 8 then return end
     ass:new_event()
     ass:pos(0, 0)
     ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H%s&\\1a&H90&}", opts.text_muted))
     ass:draw_start()
-    local step = 14
+    local step = 12
+    local slant = math.min(12, h - 4)
     for sx = x + 6, x + w - 4, step do
         local x1 = sx
         local x2 = math.min(sx + 2, x + w)
-        local bx1 = math.max(x, sx - 12)
+        local bx1 = math.max(x, sx - slant)
         local bx2 = math.min(x + w, bx1 + 2)
         ass:move_to(x1, y + 2)
         ass:line_to(x2, y + 2)
@@ -1052,7 +1442,7 @@ local function draw_excluded_hatch(ass, x, y, w, h)
 end
 
 --------------------------------------------------------------------------------
--- 10. Persistent OSD Export Status Badge Renderer
+-- 10. Persistent OSD Export Status Badge Renderer (Responsive)
 --------------------------------------------------------------------------------
 render_status_badge = function()
     if not state.export_status then
@@ -1060,8 +1450,16 @@ render_status_badge = function()
         return
     end
 
+    local cw, ch = compute_canvas()
+    status_overlay.res_x = cw
+    status_overlay.res_y = ch
+
     local ass = assdraw.ass_new()
-    local bx, by, bw, bh = 776, 24, 464, 68
+    local margin = cw < 560 and 8 or 16
+    local bw = math.min(460, math.max(220, cw - margin * 2))
+    local bh = ch < 320 and 50 or 62
+    local bx = cw - bw - margin
+    local by = margin
 
     local accent = opts.accent_color
     if state.export_status == "success" then
@@ -1070,7 +1468,7 @@ render_status_badge = function()
         accent = opts.btn_danger
     end
 
-    draw_rect(ass, bx, by, bw, bh, opts.panel_bg, "12", 7, accent, 1.5)
+    draw_rect(ass, bx, by, bw, bh, opts.panel_bg, "12", 6, accent, 1.5)
 
     local headline = state.export_message
     if state.export_status == "running" then
@@ -1078,15 +1476,19 @@ render_status_badge = function()
         headline = string.format("Exporting (%s) · %.1fs", state.export_mode, elapsed)
     end
 
-    draw_text(ass, bx + 16, by + 13, headline, 16, accent, 7, true)
-    draw_text(ass, bx + 16, by + 39, truncate_text(state.export_out_path, 52), 13, opts.text_muted, 7, false)
+    local head_fs = bw < 300 and 12 or (bw < 380 and 13 or 15)
+    local path_fs = bw < 300 and 10 or 12
+    local max_chars = math.max(18, math.floor((bw - 28) / (path_fs * 0.62)))
+
+    draw_text(ass, bx + 12, by + (bh < 56 and 8 or 11), truncate_text(headline, max_chars), head_fs, accent, 7, true)
+    draw_text(ass, bx + 12, by + (bh < 56 and 28 or 35), truncate_text(state.export_out_path, max_chars), path_fs, opts.text_muted, 7, false)
 
     status_overlay.data = ass.text
     status_overlay:update()
 end
 
 --------------------------------------------------------------------------------
--- 11. Main Editor OSD Renderer (1280x720)
+-- 11. Main Editor OSD Renderer (Aspect-Correct Responsive Tiers)
 --------------------------------------------------------------------------------
 local function render_ui()
     render_scheduled = false
@@ -1095,9 +1497,13 @@ local function render_ui()
         return
     end
 
+    local L = compute_layout()
+    main_overlay.res_x = state.canvas_w
+    main_overlay.res_y = state.canvas_h
+
     state.hitboxes = {}
     local ass = assdraw.ass_new()
-    local L = LAYOUT
+    local tier = L.tier
 
     -- Outer dock panel
     draw_rect(ass, L.panel_x, L.panel_y, L.panel_w, L.panel_h, opts.panel_bg, opts.panel_alpha, 8, opts.panel_border, 1.2)
@@ -1107,38 +1513,90 @@ local function render_ui()
     ----------------------------------------------------------------------------
     local sec = get_active_section()
     local kept = get_kept_sections()
-    local export_mode_str = (#kept == 0 and "Nothing to Export") or (can_use_fast_copy(kept) and "Lossless Copy" or "Filtergraph")
+    local fast_copy = can_use_fast_copy(kept)
+    local export_mode_full  = (#kept == 0 and "Nothing to Export") or (fast_copy and "Lossless Copy" or "Filtergraph")
+    local export_mode_short = (#kept == 0 and "None") or (fast_copy and "Copy" or "Filter")
+
+    local info_fs = tier == "full" and 14 or (tier == "compact" and 12 or 11)
+    local info_y  = L.row_info_y + math.floor(L.info_h / 2)
 
     if sec then
-        local orig_dur = math.max(0, sec.end_time - sec.start_time)
-        local adj_dur  = orig_dur / sec.speed
-        local status_lbl = sec.excluded and "DROPPED" or "KEPT"
-        local info_left = string.format(
-            "Section %d/%d [%s]   Start %s   End %s   Orig %s   Adj %s   Speed %s",
-            state.active_section,
-            #state.sections,
-            status_lbl,
-            format_time(sec.start_time),
-            format_time(sec.end_time),
-            format_time(orig_dur),
-            format_time(adj_dur),
-            format_speed(sec.speed)
-        )
-        draw_text(ass, L.track_x, L.row_info_y, info_left, 15, opts.text_color, 7, true)
+        local orig_dur   = math.max(0, sec.end_time - sec.start_time)
+        local adj_dur    = orig_dur / sec.speed
+        local status_lbl = sec.excluded and "CUT" or "KEPT"
+        local info_left
+        if tier == "full" then
+            info_left = string.format(
+                "Section %d/%d [%s]   Start %s   End %s   Orig %s   Adj %s   %s",
+                state.active_section,
+                #state.sections,
+                sec.excluded and "DROPPED" or "KEPT",
+                format_time(sec.start_time),
+                format_time(sec.end_time),
+                format_time(orig_dur),
+                format_time(adj_dur),
+                format_speed(sec.speed)
+            )
+        elseif tier == "compact" then
+            info_left = string.format(
+                "#%d/%d [%s] %s-%s · %s (%s)",
+                state.active_section,
+                #state.sections,
+                status_lbl,
+                format_time(sec.start_time),
+                format_time(sec.end_time),
+                format_speed(sec.speed),
+                format_time_short(adj_dur)
+            )
+        else
+            if L.track_w < 380 then
+                info_left = string.format(
+                    "#%d/%d %s %s-%s %s",
+                    state.active_section,
+                    #state.sections,
+                    status_lbl,
+                    format_time_short(sec.start_time),
+                    format_time_short(sec.end_time),
+                    format_speed(sec.speed)
+                )
+            else
+                info_left = string.format(
+                    "#%d/%d [%s] %s-%s · %s",
+                    state.active_section,
+                    #state.sections,
+                    status_lbl,
+                    format_time_short(sec.start_time),
+                    format_time_short(sec.end_time),
+                    format_speed(sec.speed)
+                )
+            end
+        end
+        draw_text(ass, L.track_x, info_y, info_left, info_fs, opts.text_color, 4, true)
     else
-        draw_text(ass, L.track_x, L.row_info_y, "No media loaded", 15, opts.text_muted, 7, false)
+        draw_text(ass, L.track_x, info_y, "No media loaded", info_fs, opts.text_muted, 4, false)
     end
 
-    local kf_info = state.kf_probing and "Probing KF..." or string.format("%d KF", #state.keyframes)
-    local info_right = string.format(
-        "%s  ·  %d/%d Kept  ·  Out %s  ·  %s",
-        kf_info,
-        #kept,
-        #state.sections,
-        format_time(get_total_export_duration()),
-        export_mode_str
-    )
-    draw_text(ass, L.track_x + L.track_w, L.row_info_y, info_right, 14, opts.text_muted, 9, false)
+    local kf_info = state.kf_probing and "KF..." or string.format("%d KF", #state.keyframes)
+    local info_right
+    if tier == "full" then
+        info_right = string.format(
+            "%s  ·  %d/%d Kept  ·  Out %s  ·  %s",
+            kf_info, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_full
+        )
+    elseif tier == "compact" then
+        info_right = string.format(
+            "%d/%d Kept · Out %s · %s",
+            #kept, #state.sections, format_time(get_total_export_duration()), export_mode_short
+        )
+    elseif L.track_w < 380 then
+        info_right = string.format("Out %s", format_time_short(get_total_export_duration()))
+    else
+        info_right = string.format(
+            "Out %s · %s",
+            format_time_short(get_total_export_duration()), export_mode_short
+        )
+    end
+    draw_text(ass, L.track_x + L.track_w, info_y, info_right, math.max(10, info_fs - 1), opts.text_muted, 6, false)
 
     ----------------------------------------------------------------------------
     -- Row 2: Time Ruler & Scrub Strip
@@ -1146,14 +1604,16 @@ local function render_ui()
     draw_rect(ass, L.track_x, L.ruler_y, L.track_w, L.ruler_h, opts.track_bg, "20", 3)
 
     if state.duration > 0 then
-        local ticks = 8
+        local ticks = tier == "full" and 8 or (tier == "compact" and 4 or 2)
+        local ruler_fs = L.tight_h and 10 or (tier == "full" and 11 or 10)
         for i = 0, ticks do
             local frac = i / ticks
             local tx = L.track_x + frac * L.track_w
             local ts = frac * state.duration
-            draw_rect(ass, tx, L.ruler_y + L.ruler_h - 5, 1, 5, opts.text_muted, "60", 0)
+            draw_rect(ass, tx, L.ruler_y + L.ruler_h - 4, 1, 4, opts.text_muted, "60", 0)
             local align = (i == 0 and 7) or (i == ticks and 9) or 8
-            draw_text(ass, tx, L.ruler_y + 1, format_time(ts), 11, opts.text_muted, align, false)
+            local lbl = (tier == "mini") and format_time_short(ts) or format_time(ts)
+            draw_text(ass, tx, L.ruler_y + 1, lbl, ruler_fs, opts.text_muted, align, false)
         end
     end
 
@@ -1162,7 +1622,6 @@ local function render_ui()
     ----------------------------------------------------------------------------
     draw_rect(ass, L.track_x, L.timeline_y, L.track_w, L.timeline_h, opts.track_bg, "10", 4, opts.panel_border, 1)
 
-    -- Render each section block
     for i, s in ipairs(state.sections) do
         local sx = time_to_x(s.start_time)
         local ex = time_to_x(s.end_time)
@@ -1186,23 +1645,24 @@ local function render_ui()
             draw_excluded_hatch(ass, sx, L.timeline_y + 2, sw, L.timeline_h - 4)
         end
 
-        -- Draggable left/right boundary grips on active section (or subtle on others)
+        -- Draggable left/right boundary grips
         local grip_col = is_active and opts.seg_active_border or opts.text_muted
         local grip_alpha = is_active and "00" or "88"
-        if sw >= 14 then
-            draw_rect(ass, sx + 2, L.timeline_y + 12, 3, L.timeline_h - 24, grip_col, grip_alpha, 1)
-            draw_rect(ass, ex - 5, L.timeline_y + 12, 3, L.timeline_h - 24, grip_col, grip_alpha, 1)
+        if sw >= 14 and L.timeline_h >= 24 then
+            local grip_pad = math.max(6, math.floor(L.timeline_h * 0.24))
+            draw_rect(ass, sx + 2, L.timeline_y + grip_pad, 3, L.timeline_h - grip_pad * 2, grip_col, grip_alpha, 1)
+            draw_rect(ass, ex - 5, L.timeline_y + grip_pad, 3, L.timeline_h - grip_pad * 2, grip_col, grip_alpha, 1)
         end
 
         -- Speed / status badge inside segment block
         local badge_label = s.excluded and "CUT" or format_speed(s.speed)
-        if sw >= 74 then
+        if sw >= 74 and L.timeline_h >= 40 then
             draw_text(
                 ass,
                 sx + sw / 2,
                 L.timeline_y + L.timeline_h / 2 - 7,
                 string.format("#%d  %s", i, badge_label),
-                14,
+                tier == "full" and 13 or 12,
                 s.excluded and opts.text_muted or opts.text_color,
                 5,
                 true
@@ -1210,21 +1670,21 @@ local function render_ui()
             draw_text(
                 ass,
                 sx + sw / 2,
-                L.timeline_y + L.timeline_h / 2 + 10,
+                L.timeline_y + L.timeline_h / 2 + 9,
                 format_time((s.end_time - s.start_time) / s.speed),
-                11,
+                10,
                 opts.text_color,
                 5,
                 false,
                 "40"
             )
-        elseif sw >= 34 then
+        elseif sw >= 30 then
             draw_text(
                 ass,
                 sx + sw / 2,
                 L.timeline_y + L.timeline_h / 2,
                 badge_label,
-                13,
+                tier == "mini" and 11 or 12,
                 s.excluded and opts.text_muted or opts.text_color,
                 5,
                 true
@@ -1232,9 +1692,10 @@ local function render_ui()
         end
     end
 
-    -- Keyframe tick marks overlaid along timeline (thinned cleanly to avoid draw spam)
+    -- Keyframe tick marks overlaid along timeline
     if #state.keyframes > 0 and state.duration > 0 then
         local last_kf_x = -999
+        local tick_h = math.min(9, math.floor(L.timeline_h * 0.22))
         ass:new_event()
         ass:pos(0, 0)
         ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H%s&\\1a&H65&}", opts.keyframe_color))
@@ -1242,8 +1703,8 @@ local function render_ui()
         for _, kf in ipairs(state.keyframes) do
             local kx = time_to_x(kf)
             if (kx - last_kf_x) >= 3.0 then
-                ass:rect_cw(kx - 0.6, L.timeline_y + 1, kx + 0.6, L.timeline_y + 10)
-                ass:rect_cw(kx - 0.6, L.timeline_y + L.timeline_h - 10, kx + 0.6, L.timeline_y + L.timeline_h - 1)
+                ass:rect_cw(kx - 0.6, L.timeline_y + 1, kx + 0.6, L.timeline_y + 1 + tick_h)
+                ass:rect_cw(kx - 0.6, L.timeline_y + L.timeline_h - 1 - tick_h, kx + 0.6, L.timeline_y + L.timeline_h - 1)
                 last_kf_x = kx
             end
         end
@@ -1253,19 +1714,18 @@ local function render_ui()
     -- Playhead line + cap
     if state.duration > 0 then
         local px = time_to_x(state.time_pos)
-        draw_rect(ass, px - 1, L.ruler_y, 2, (L.timeline_y + L.timeline_h) - L.ruler_y + 4, opts.playhead_color, "00", 0)
-        -- Playhead triangle marker at top
+        draw_rect(ass, px - 1, L.ruler_y, 2, (L.timeline_y + L.timeline_h) - L.ruler_y + 3, opts.playhead_color, "00", 0)
         ass:new_event()
         ass:pos(0, 0)
         ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H%s&\\1a&H00&}", opts.playhead_color))
         ass:draw_start()
-        ass:move_to(px - 6, L.ruler_y - 2)
-        ass:line_to(px + 6, L.ruler_y - 2)
-        ass:line_to(px, L.ruler_y + 7)
+        ass:move_to(px - 5, L.ruler_y - 2)
+        ass:line_to(px + 5, L.ruler_y - 2)
+        ass:line_to(px, L.ruler_y + 6)
         ass:draw_stop()
     end
 
-    -- Hover Timestamp & Keyframe Tooltip
+    -- Hover Timestamp & Keyframe Tooltip (floats cleanly above dock, never collides with info text)
     if state.duration > 0 and point_in_rect(state.mouse_x, state.mouse_y, L.track_x, L.ruler_y, L.track_w, L.ruler_h + L.timeline_h + 4) then
         local raw_t = x_to_time(state.mouse_x)
         local disp_t, is_kf = find_nearest_keyframe(raw_t)
@@ -1274,145 +1734,169 @@ local function render_ui()
         if is_kf then tip_text = tip_text .. " [KF]" end
         if h_idx then tip_text = tip_text .. string.format(" · #%d", h_idx) end
 
-        local tip_w = is_kf and 164 or 132
-        local tip_h = 24
-        local tip_x = clamp(state.mouse_x - tip_w / 2, L.track_x, L.track_x + L.track_w - tip_w)
-        local tip_y = L.ruler_y - tip_h - 6
+        local tip_fs = tier == "mini" and 11 or 12
+        local tip_w  = math.min(L.track_w, math.max(116, math.floor(#tip_text * tip_fs * 0.64 + 18)))
+        local tip_h  = tier == "mini" and 20 or 23
+        local tip_x  = clamp(state.mouse_x - tip_w / 2, L.track_x, L.track_x + L.track_w - tip_w)
+        local tip_y  = math.max(4, L.panel_y - tip_h - 5)
 
-        -- Subtle vertical hover crosshair
         draw_rect(ass, state.mouse_x, L.ruler_y, 1, L.ruler_h + L.timeline_h, opts.text_color, "88", 0)
         draw_rect(ass, tip_x, tip_y, tip_w, tip_h, opts.panel_bg, "05", 4, is_kf and opts.keyframe_color or opts.accent_color, 1)
-        draw_text(ass, tip_x + tip_w / 2, tip_y + tip_h / 2, tip_text, 13, is_kf and opts.keyframe_color or opts.text_color, 5, true)
+        draw_text(ass, tip_x + tip_w / 2, tip_y + tip_h / 2, tip_text, tip_fs, is_kf and opts.keyframe_color or opts.text_color, 5, true)
     end
 
     ----------------------------------------------------------------------------
-    -- Row 4: Transport, Precision Frame Step & Section Controls
+    -- Control & Speed Rows (Proportional Flex Layout — Zero Overlap at Any Width)
     ----------------------------------------------------------------------------
-    local cy = L.row_ctrl_y
-    local ch = L.row_ctrl_h
-
-    draw_button(ass, "play", 60, cy, 84, ch, state.paused and "Play" or "Pause", {
-        on_click = function() mp.command("cycle pause") end,
-    })
-    draw_button(ass, "step_back", 150, cy, 44, ch, "-1f", {
-        on_click = function() mp.command("frame-back-step") end,
-    })
-    draw_button(ass, "step_fwd", 200, cy, 44, ch, "+1f", {
-        on_click = function() mp.command("frame-step") end,
-    })
-    draw_button(ass, "prev_sec", 256, cy, 62, ch, "< Sec", {
-        disabled = state.active_section <= 1,
-        on_click = function() select_section(state.active_section - 1, true) end,
-    })
-    draw_button(ass, "next_sec", 324, cy, 62, ch, "Sec >", {
-        disabled = state.active_section >= #state.sections,
-        on_click = function() select_section(state.active_section + 1, true) end,
-    })
-    draw_button(ass, "loop", 398, cy, 96, ch, state.loop_active and "Loop: ON" or "Loop: OFF", {
-        active   = state.loop_active,
-        on_click = toggle_loop,
-    })
-
-    draw_button(ass, "split", 510, cy, 92, ch, "Split (s)", {
-        on_click = split_at_playhead,
-    })
-    draw_button(ass, "set_in", 608, cy, 64, ch, "In [", {
-        on_click = function() set_active_boundary("start") end,
-    })
-    draw_button(ass, "set_out", 678, cy, 70, ch, "Out ]", {
-        on_click = function() set_active_boundary("end") end,
-    })
-
-    local is_excluded = sec and sec.excluded or false
-    draw_button(ass, "exclude", 754, cy, 98, ch, is_excluded and "Restore" or "Cut/Drop", {
-        variant  = is_excluded and nil or "danger",
-        active   = is_excluded,
-        active_color = opts.btn_success,
-        on_click = toggle_exclude_active,
-    })
-
-    draw_button(ass, "snap", 868, cy, 118, ch, state.snap_keyframes and "Snap KF: ON" or "Snap KF: OFF", {
-        active   = state.snap_keyframes,
-        on_click = toggle_snap,
-    })
-    draw_button(ass, "skip_cuts", 992, cy, 126, ch, state.skip_excluded and "Skip Cuts: ON" or "Skip Cuts: OFF", {
-        active   = state.skip_excluded,
-        on_click = toggle_skip_excluded,
-    })
-    draw_button(ass, "reset", 1126, cy, 94, ch, "Reset All", {
-        on_click = function()
-            init_sections()
-            sync_preview_speed()
-            schedule_render()
-        end,
-    })
-
-    ----------------------------------------------------------------------------
-    -- Row 5: Per-Section Speed Controls, Audio Track Cycler & Smart Export
-    ----------------------------------------------------------------------------
-    local sy = L.row_speed_y
-    local sh = L.row_speed_h
     local cur_spd = sec and sec.speed or 1.0
-
-    draw_text(ass, 60, sy + sh / 2, "Speed:", 14, opts.text_muted, 4, true)
-    draw_button(ass, "spd_minus", 116, sy, 34, sh, "-", {
-        disabled = not sec or cur_spd <= opts.min_speed,
-        on_click = function() step_active_section_speed(-opts.speed_step) end,
-    })
-    draw_button(ass, "spd_plus", 156, sy, 34, sh, "+", {
-        disabled = not sec or cur_spd >= opts.max_speed,
-        on_click = function() step_active_section_speed(opts.speed_step) end,
-    })
-
-    local px = 200
-    for i, preset in ipairs(state.speed_presets) do
-        if i <= 5 then
-            local is_cur = sec and math.abs(cur_spd - preset) < 0.005
-            draw_button(ass, "spd_p_" .. i, px, sy, 52, sh, format_speed(preset), {
-                active   = is_cur,
-                on_click = function() set_active_section_speed(preset) end,
-            })
-            px = px + 58
-        end
-    end
-
-    -- Audio track cycler
+    local is_excluded = sec and sec.excluded or false
     local audio_tr = get_selected_audio_track()
-    local audio_lbl = "Audio: None"
+    local audio_lbl_full = "Audio: None"
+    local audio_lbl_short = "Aud:-"
     if audio_tr then
-        local tag = audio_tr.lang ~= "" and audio_tr.lang or (audio_tr.title ~= "" and truncate_text(audio_tr.title, 8) or "trk")
-        audio_lbl = string.format("Audio: #%d (%s)", audio_tr.id, tag)
+        local tag = audio_tr.lang ~= "" and audio_tr.lang or (audio_tr.title ~= "" and truncate_text(audio_tr.title, 7) or "trk")
+        audio_lbl_full  = string.format("Audio: #%d (%s)", audio_tr.id, tag)
+        audio_lbl_short = string.format("A:#%d", audio_tr.id)
     end
-    draw_button(ass, "audio_cycle", 540, sy, 176, sh, audio_lbl, {
-        disabled = #state.audio_tracks == 0,
-        on_click = cycle_audio_track,
-    })
 
-    draw_button(ass, "mute", 724, sy, 106, sh, state.mute_audio and "Mute: ON" or "Mute: OFF", {
-        active       = state.mute_audio,
-        active_color = opts.btn_danger,
-        active_text  = opts.text_color,
-        on_click     = toggle_mute,
-    })
+    local btn_fs = tier == "full" and 13 or (tier == "compact" and 12 or 11)
+    local row1_y = L.ctrl_y
+    local row2_y = row1_y + L.btn_h + L.row_gap
+    local row3_y = row2_y + L.btn_h + L.row_gap
 
-    if state.export_running then
-        draw_button(ass, "cancel_export", 842, sy, 264, sh, "Cancel Export...", {
-            variant  = "danger",
-            bold     = true,
-            on_click = cancel_export,
-        })
-    else
-        local exp_label = (#kept == 0) and "No Kept Sections" or ("Export · " .. export_mode_str)
-        draw_button(ass, "export", 842, sy, 264, sh, exp_label, {
+    local function make_export_btn(label_ready, weight)
+        if state.export_running then
+            return {
+                id       = "cancel_export",
+                label    = tier == "mini" and "Cancel" or "Cancel Export...",
+                weight   = weight,
+                variant  = "danger",
+                bold     = true,
+                on_click = cancel_export,
+            }
+        end
+        return {
+            id       = "export",
+            label    = (#kept == 0) and "No Cuts" or label_ready,
+            weight   = weight,
             variant  = "primary",
             disabled = (#kept == 0),
             on_click = run_export,
-        })
+        }
     end
 
-    draw_button(ass, "close", 1114, sy, 106, sh, "Close (t)", {
-        on_click = function() mp.commandv("script-binding", "trimmer-toggle") end,
-    })
+    if tier == "full" or tier == "compact" then
+        local full = (tier == "full")
+        local row_ctrl = {
+            { id = "play",      label = state.paused and "Play" or "Pause", weight = full and 1.25 or 1.2, on_click = function() mp.command("cycle pause") end },
+            { id = "step_back", label = "-1f",                              weight = 0.72,                 on_click = function() mp.command("frame-back-step") end },
+            { id = "step_fwd",  label = "+1f",                              weight = 0.72,                 on_click = function() mp.command("frame-step") end },
+            { id = "prev_sec",  label = full and "< Sec" or "<",            weight = full and 0.95 or 0.7, disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
+            { id = "next_sec",  label = full and "Sec >" or ">",            weight = full and 0.95 or 0.7, disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
+            { id = "loop",      label = full and (state.loop_active and "Loop: ON" or "Loop: OFF") or "Loop", weight = full and 1.4 or 1.1, active = state.loop_active, on_click = toggle_loop },
+            { id = "split",     label = full and "Split (s)" or "Split",    weight = full and 1.35 or 1.15, on_click = split_at_playhead },
+            { id = "set_in",    label = full and "In [" or "[",             weight = full and 0.95 or 0.65, on_click = function() set_active_boundary("start") end },
+            { id = "set_out",   label = full and "Out ]" or "]",            weight = full and 1.0 or 0.65,  on_click = function() set_active_boundary("end") end },
+            { id = "exclude",   label = is_excluded and (full and "Restore" or "Keep") or (full and "Cut/Drop" or "Cut"), weight = full and 1.4 or 1.05, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
+            { id = "snap",      label = full and (state.snap_keyframes and "Snap KF: ON" or "Snap KF: OFF") or "KF", weight = full and 1.65 or 0.85, active = state.snap_keyframes, on_click = toggle_snap },
+            { id = "skip_cuts", label = full and (state.skip_excluded and "Skip Cuts: ON" or "Skip Cuts: OFF") or "Skip", weight = full and 1.75 or 1.05, active = state.skip_excluded, on_click = toggle_skip_excluded },
+            { id = "reset",     label = full and "Reset" or "Rst",          weight = full and 1.1 or 0.85, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
+        }
+        layout_button_row(ass, row_ctrl, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+
+        local row_speed = {
+            { id = "spd_minus", label = "-", weight = 0.6, disabled = not sec or cur_spd <= opts.min_speed, on_click = function() step_active_section_speed(-opts.speed_step) end },
+            { id = "spd_plus",  label = "+", weight = 0.6, disabled = not sec or cur_spd >= opts.max_speed, on_click = function() step_active_section_speed(opts.speed_step) end },
+        }
+        for i, preset in ipairs(state.speed_presets) do
+            if i <= 5 then
+                local is_cur = sec and math.abs(cur_spd - preset) < 0.005
+                table.insert(row_speed, {
+                    id       = "spd_p_" .. i,
+                    label    = format_speed(preset),
+                    weight   = 0.9,
+                    active   = is_cur,
+                    on_click = function() set_active_section_speed(preset) end,
+                })
+            end
+        end
+        table.insert(row_speed, {
+            id       = "audio_cycle",
+            label    = full and audio_lbl_full or audio_lbl_short,
+            weight   = full and 2.3 or 1.15,
+            disabled = #state.audio_tracks == 0,
+            on_click = cycle_audio_track,
+        })
+        table.insert(row_speed, {
+            id           = "mute",
+            label        = full and (state.mute_audio and "Mute: ON" or "Mute: OFF") or "Mute",
+            weight       = full and 1.45 or 1.1,
+            active       = state.mute_audio,
+            active_color = opts.btn_danger,
+            active_text  = opts.text_color,
+            on_click     = toggle_mute,
+        })
+        table.insert(row_speed, make_export_btn(full and ("Export · " .. export_mode_short) or "Export", full and 2.45 or 1.85))
+        table.insert(row_speed, {
+            id       = "preview_out",
+            label    = full and "ffplay (p)" or "ffplay",
+            weight   = full and 1.3 or 1.2,
+            disabled = not state.last_export_path,
+            on_click = preview_last_export,
+        })
+        table.insert(row_speed, {
+            id       = "close",
+            label    = full and "Close (t)" or "Close",
+            weight   = full and 1.3 or 1.1,
+            on_click = function() mp.commandv("script-binding", "trimmer-toggle") end,
+        })
+        layout_button_row(ass, row_speed, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+    else
+        -- Mini / Portrait tier: 3 uncluttered rows so buttons stay wide & readable even at 320px width
+        local row_a = {
+            { id = "play",      label = state.paused and "Play" or "Pause", weight = 1.4, on_click = function() mp.command("cycle pause") end },
+            { id = "step_back", label = "-1f",                              weight = 0.9, on_click = function() mp.command("frame-back-step") end },
+            { id = "step_fwd",  label = "+1f",                              weight = 0.9, on_click = function() mp.command("frame-step") end },
+            { id = "prev_sec",  label = "<",                                weight = 0.8, disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
+            { id = "next_sec",  label = ">",                                weight = 0.8, disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
+            { id = "split",     label = "Split",                            weight = 1.3, on_click = split_at_playhead },
+            { id = "set_in",    label = "[",                                weight = 0.75, on_click = function() set_active_boundary("start") end },
+            { id = "set_out",   label = "]",                                weight = 0.75, on_click = function() set_active_boundary("end") end },
+        }
+        layout_button_row(ass, row_a, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+
+        local row_b = {
+            { id = "exclude",   label = is_excluded and "Keep" or "Cut", weight = 1.15, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
+            { id = "loop",      label = "Loop",                          weight = 1.05, active = state.loop_active, on_click = toggle_loop },
+            { id = "snap",      label = "KF",                            weight = 0.85, active = state.snap_keyframes, on_click = toggle_snap },
+            { id = "skip_cuts", label = "Skip",                          weight = 1.0,  active = state.skip_excluded, on_click = toggle_skip_excluded },
+            { id = "spd_minus", label = "-",                             weight = 0.7,  disabled = not sec or cur_spd <= opts.min_speed, on_click = function() step_active_section_speed(-opts.speed_step) end },
+            { id = "spd_plus",  label = "+",                             weight = 0.7,  disabled = not sec or cur_spd >= opts.max_speed, on_click = function() step_active_section_speed(opts.speed_step) end },
+        }
+        -- Show 3 core speed presets in mini tier to keep button targets wide
+        local mini_presets = { 0.5, 1.0, 2.0 }
+        for i, preset in ipairs(mini_presets) do
+            local is_cur = sec and math.abs(cur_spd - preset) < 0.005
+            table.insert(row_b, {
+                id       = "spd_m_" .. i,
+                label    = format_speed(preset),
+                weight   = 0.95,
+                active   = is_cur,
+                on_click = function() set_active_section_speed(preset) end,
+            })
+        end
+        layout_button_row(ass, row_b, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+
+        local row_c = {
+            { id = "audio_cycle", label = audio_lbl_short, weight = 1.1, disabled = #state.audio_tracks == 0, on_click = cycle_audio_track },
+            { id = "mute",        label = "Mute",          weight = 1.05, active = state.mute_audio, active_color = opts.btn_danger, active_text = opts.text_color, on_click = toggle_mute },
+            { id = "reset",       label = "Rst",           weight = 0.85, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
+            make_export_btn("Export (" .. export_mode_short .. ")", 2.4),
+            { id = "preview_out", label = "ffplay",        weight = 1.15, disabled = not state.last_export_path, on_click = preview_last_export },
+            { id = "close",       label = "Close",         weight = 1.05, on_click = function() mp.commandv("script-binding", "trimmer-toggle") end },
+        }
+        layout_button_row(ass, row_c, L.track_x, row3_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+    end
 
     main_overlay.data = ass.text
     main_overlay:update()
@@ -1449,13 +1933,17 @@ local function find_handle_hit(mx, my)
         local s = state.sections[i]
         local sx = time_to_x(s.start_time)
         local ex = time_to_x(s.end_time)
+        local sw = ex - sx
+        local hit_w = math.min(L.handle_hit_w, math.max(3, sw * 0.35))
+        local dist_s = math.abs(mx - sx)
+        local dist_e = math.abs(mx - ex)
 
-        if math.abs(mx - sx) <= L.handle_hit_w then
+        if dist_s <= hit_w and dist_s <= dist_e then
             local prev = state.sections[i - 1]
             local linked = (prev and math.abs(prev.end_time - s.start_time) < 0.02) and (i - 1) or nil
             return { kind = "start", sec_idx = i, linked_idx = linked }
         end
-        if math.abs(mx - ex) <= L.handle_hit_w then
+        if dist_e <= hit_w then
             local nxt = state.sections[i + 1]
             local linked = (nxt and math.abs(nxt.start_time - s.end_time) < 0.02) and (i + 1) or nil
             return { kind = "end", sec_idx = i, linked_idx = linked }
@@ -1610,9 +2098,10 @@ local function enable_forced_bindings()
     bind_forced(opts.snap_key,        "trimmer-snap",       toggle_snap)
     bind_forced(opts.loop_key,        "trimmer-loop",       toggle_loop)
     bind_forced(opts.mute_key,        "trimmer-mute",       toggle_mute)
-    bind_forced(opts.audio_cycle_key, "trimmer-audio",      cycle_audio_track)
-    bind_forced(opts.export_key,      "trimmer-export",     run_export)
-    bind_forced("ESC",                "trimmer-close-esc",  function() mp.commandv("script-binding", "trimmer-toggle") end)
+    bind_forced(opts.audio_cycle_key,    "trimmer-audio",        cycle_audio_track)
+    bind_forced(opts.export_key,         "trimmer-export",       run_export)
+    bind_forced(opts.preview_export_key, "trimmer-preview-out",  preview_last_export)
+    bind_forced("ESC",                   "trimmer-close-esc",    function() mp.commandv("script-binding", "trimmer-toggle") end)
 end
 
 local function disable_forced_bindings()
@@ -1693,18 +2182,39 @@ mp.observe_property("mute", "bool", function(_, val)
     if state.active then schedule_render() end
 end)
 
-mp.register_event("file-loaded", function()
+mp.observe_property("track-list", "native", function(_, val)
+    if val then
+        refresh_audio_tracks()
+        if state.active then schedule_render() end
+    end
+end)
+
+mp.observe_property("osd-dimensions", "native", function()
+    if state.active then
+        render_ui()
+    end
+    if state.export_status then
+        render_status_badge()
+    end
+end)
+
+local function handle_file_loaded()
+    local resolved = resolve_media_path()
+    if not resolved or resolved == "" then return end
+
     abort_keyframe_probe()
 
-    state.filepath       = mp.get_property("path")
-    state.duration       = mp.get_property_number("duration", 0) or 0
-    state.time_pos       = mp.get_property_number("time-pos", 0) or 0
-    state.paused         = mp.get_property_bool("pause", false)
-    state.mute_audio     = mp.get_property_bool("mute", false)
-    state.loop_active    = false
-    state.dragging       = nil
-    state.keyframes      = {}
-    state.last_skip_time = 0
+    state.filepath         = resolved
+    state.initialized_path = resolved
+    state.duration         = mp.get_property_number("duration", 0) or 0
+    state.time_pos         = mp.get_property_number("time-pos", 0) or 0
+    state.paused           = mp.get_property_bool("pause", false)
+    state.mute_audio       = mp.get_property_bool("mute", false)
+    state.loop_active      = false
+    state.dragging         = nil
+    state.keyframes        = {}
+    state.last_skip_time   = 0
+    state.last_export_path = nil
 
     refresh_audio_tracks()
     init_sections()
@@ -1713,6 +2223,17 @@ mp.register_event("file-loaded", function()
     if state.active then
         sync_preview_speed(0)
         render_ui()
+    end
+end
+
+mp.register_event("file-loaded", handle_file_loaded)
+
+-- Handle cold-start launches (e.g. double-clicking a video file in Windows Explorer)
+-- where file-loaded may fire before or right as the script finishes initializing.
+mp.add_timeout(0.05, function()
+    local current = resolve_media_path()
+    if current and current ~= "" and state.initialized_path ~= current then
+        handle_file_loaded()
     end
 end)
 

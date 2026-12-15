@@ -19,11 +19,14 @@ export interface TrimmerConfig {
   setStartKey: string;
   setEndKey: string;
   deleteKey: string;
+  previewExportKey: string;
   speedStep: number;
   speedPresets: string;
   snapToKeyframes: boolean;
   snapThresholdSec: number;
   skipExcludedInPreview: boolean;
+  autoResolvePortableBins: boolean;
+  previewAfterExport: boolean;
   outputDir: string;
   outputSuffix: string;
   outputFormat: string;
@@ -34,6 +37,7 @@ export interface TrimmerConfig {
   vaapiQp: number;
   audioEncoder: string;
   audioBitrate: string;
+  uiScale: number;
 }
 
 export const DEFAULT_CONFIG: TrimmerConfig = {
@@ -42,11 +46,14 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   setStartKey: '[',
   setEndKey: ']',
   deleteKey: 'DEL',
+  previewExportKey: 'p',
   speedStep: 0.25,
   speedPresets: '0.5,1.0,1.5,2.0,4.0',
   snapToKeyframes: true,
   snapThresholdSec: 0.75,
   skipExcludedInPreview: true,
+  autoResolvePortableBins: true,
+  previewAfterExport: false,
   outputDir: '',
   outputSuffix: '_trimmed',
   outputFormat: '',
@@ -57,6 +64,7 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   vaapiQp: 20,
   audioEncoder: 'aac',
   audioBitrate: '192k',
+  uiScale: 1.0,
 };
 
 export interface ExportPlan {
@@ -95,6 +103,15 @@ export function formatTime(sec: number, showMs = false): string {
   return showMs
     ? `${pad2(mins)}:${pad2(adjSecs)}.${pad3(ms)}`
     : `${pad2(mins)}:${pad2(adjSecs)}.${pad2(Math.floor(ms / 10))}`;
+}
+
+export function formatTimeShort(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad2(mins)}:${pad2(secs)}` : `${pad2(mins)}:${pad2(secs)}`;
 }
 
 export function formatSpeed(spd: number): string {
@@ -315,17 +332,20 @@ export function buildExportPlan(params: {
 
 export function generateConfFile(cfg: TrimmerConfig): string {
   return [
-    '# Place at ~/.config/mpv/script-opts/trimmer.conf',
+    '# Place at <mpv-portable>/portable_config/script-opts/trimmer.conf',
     `toggle_key=${cfg.toggleKey}`,
     `split_key=${cfg.splitKey}`,
     `set_start_key=${cfg.setStartKey}`,
     `set_end_key=${cfg.setEndKey}`,
     `delete_key=${cfg.deleteKey}`,
+    `preview_export_key=${cfg.previewExportKey}`,
     `speed_step=${cfg.speedStep}`,
     `speed_presets=${cfg.speedPresets}`,
     `snap_to_keyframes=${cfg.snapToKeyframes ? 'yes' : 'no'}`,
     `snap_threshold_sec=${cfg.snapThresholdSec}`,
     `skip_excluded_in_preview=${cfg.skipExcludedInPreview ? 'yes' : 'no'}`,
+    `auto_resolve_portable_bins=${cfg.autoResolvePortableBins ? 'yes' : 'no'}`,
+    `preview_after_export=${cfg.previewAfterExport ? 'yes' : 'no'}`,
     `output_dir=${cfg.outputDir}`,
     `output_suffix=${cfg.outputSuffix}`,
     `output_format=${cfg.outputFormat}`,
@@ -336,6 +356,7 @@ export function generateConfFile(cfg: TrimmerConfig): string {
     `vaapi_qp=${cfg.vaapiQp}`,
     `audio_encoder=${cfg.audioEncoder}`,
     `audio_bitrate=${cfg.audioBitrate}`,
+    `ui_scale=${cfg.uiScale}`,
   ].join('\n');
 }
 
@@ -347,6 +368,10 @@ export function applyConfigToLua(baseLua: string, cfg: TrimmerConfig): string {
     [/set_start_key\s*=\s*"[^"]*"/, `set_start_key     = "${esc(cfg.setStartKey)}"`],
     [/set_end_key\s*=\s*"[^"]*"/, `set_end_key       = "${esc(cfg.setEndKey)}"`],
     [/delete_key\s*=\s*"[^"]*"/, `delete_key        = "${esc(cfg.deleteKey)}"`],
+    [
+      /preview_export_key\s*=\s*"[^"]*"/,
+      `preview_export_key = "${esc(cfg.previewExportKey)}"`,
+    ],
     [/speed_step\s*=\s*[\d.]+/, `speed_step        = ${cfg.speedStep}`],
     [/speed_presets\s*=\s*"[^"]*"/, `speed_presets     = "${esc(cfg.speedPresets)}"`],
     [
@@ -361,6 +386,14 @@ export function applyConfigToLua(baseLua: string, cfg: TrimmerConfig): string {
       /skip_excluded_in_preview\s*=\s*(true|false)/,
       `skip_excluded_in_preview = ${cfg.skipExcludedInPreview ? 'true' : 'false'}`,
     ],
+    [
+      /auto_resolve_portable_bins\s*=\s*(true|false)/,
+      `auto_resolve_portable_bins = ${cfg.autoResolvePortableBins ? 'true' : 'false'}`,
+    ],
+    [
+      /preview_after_export\s*=\s*(true|false)/,
+      `preview_after_export     = ${cfg.previewAfterExport ? 'true' : 'false'}`,
+    ],
     [/output_dir\s*=\s*"[^"]*"/, `output_dir        = "${esc(cfg.outputDir)}"`],
     [/output_suffix\s*=\s*"[^"]*"/, `output_suffix     = "${esc(cfg.outputSuffix)}"`],
     [/output_format\s*=\s*"[^"]*"/, `output_format     = "${esc(cfg.outputFormat)}"`],
@@ -371,6 +404,7 @@ export function applyConfigToLua(baseLua: string, cfg: TrimmerConfig): string {
     [/vaapi_qp\s*=\s*\d+/, `vaapi_qp          = ${cfg.vaapiQp}`],
     [/audio_encoder\s*=\s*"[^"]*"/, `audio_encoder     = "${esc(cfg.audioEncoder)}"`],
     [/audio_bitrate\s*=\s*"[^"]*"/, `audio_bitrate     = "${esc(cfg.audioBitrate)}"`],
+    [/ui_scale\s*=\s*[\d.]+/, `ui_scale           = ${cfg.uiScale}`],
   ];
 
   return replacements.reduce((acc, [pattern, rep]) => acc.replace(pattern, rep), baseLua);

@@ -170,15 +170,48 @@ export function OptionsConfigurator({
 
               <label className="block space-y-1.5">
                 <span className="text-xs text-[#94A3B8]">
-                  Output Directory (blank = source folder)
+                  Output Directory (blank = next to video, or ~~exe_dir/exports)
                 </span>
                 <input
                   type="text"
                   value={config.outputDir}
-                  placeholder="/path/to/exports"
+                  placeholder="~~exe_dir/exports"
                   onChange={(e) => update('outputDir', e.target.value)}
                   className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] placeholder-[#475569] focus:border-[#E59A3C] focus:outline-none"
                 />
+              </label>
+            </div>
+          </div>
+
+          {/* Portable Binaries & Preview */}
+          <div className="p-5 space-y-3">
+            <h3 className="text-xs font-semibold text-[#E2E8F0]">
+              Portable Folder & ffplay Preview
+            </h3>
+            <p className="text-xs text-[#94A3B8]">
+              Resolves ffmpeg, ffprobe, and ffplay directly from the folder containing mpv.exe
+              before falling back to system PATH. Works when double-clicking video files from any
+              drive or folder.
+            </p>
+            <div className="flex flex-wrap items-center gap-6 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.autoResolvePortableBins}
+                  onChange={(e) => update('autoResolvePortableBins', e.target.checked)}
+                  className="h-4 w-4 rounded border-[#334155] bg-[#0B0E14] accent-[#E59A3C]"
+                />
+                Auto-detect ffmpeg / ffprobe / ffplay next to mpv
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.previewAfterExport}
+                  onChange={(e) => update('previewAfterExport', e.target.checked)}
+                  className="h-4 w-4 rounded border-[#334155] bg-[#0B0E14] accent-[#E59A3C]"
+                />
+                Auto-open exported clip in ffplay on completion
               </label>
             </div>
           </div>
@@ -188,9 +221,22 @@ export function OptionsConfigurator({
             <h3 className="text-xs font-semibold text-[#E2E8F0]">
               Speed & Timeline Behavior
             </h3>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">Speed Step Increment</span>
+                <span className="text-xs text-[#94A3B8]">UI Scale (0.5–2.5)</span>
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.5}
+                  max={2.5}
+                  value={config.uiScale}
+                  onChange={(e) => update('uiScale', Number(e.target.value) || 1.0)}
+                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono tabular-nums text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs text-[#94A3B8]">Speed Step</span>
                 <input
                   type="number"
                   step={0.05}
@@ -203,7 +249,7 @@ export function OptionsConfigurator({
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">Quick Speed Presets</span>
+                <span className="text-xs text-[#94A3B8]">Speed Presets</span>
                 <input
                   type="text"
                   value={config.speedPresets}
@@ -213,7 +259,7 @@ export function OptionsConfigurator({
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">KF Snap Radius (sec)</span>
+                <span className="text-xs text-[#94A3B8]">KF Snap (sec)</span>
                 <input
                   type="number"
                   step={0.05}
@@ -254,7 +300,7 @@ export function OptionsConfigurator({
           {/* Hotkeys */}
           <div className="p-5 space-y-4">
             <h3 className="text-xs font-semibold text-[#E2E8F0]">Primary Hotkeys</h3>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-6">
               {(
                 [
                   ['toggleKey', 'Toggle UI'],
@@ -262,6 +308,7 @@ export function OptionsConfigurator({
                   ['setStartKey', 'Set In'],
                   ['setEndKey', 'Set Out'],
                   ['deleteKey', 'Cut/Drop'],
+                  ['previewExportKey', 'ffplay'],
                 ] as const
               ).map(([field, label]) => (
                 <label key={field} className="block space-y-1.5">
