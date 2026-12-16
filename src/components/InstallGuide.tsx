@@ -375,6 +375,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
     { key: config.setStartKey, scope: 'Editor Open', action: 'Set active section start boundary to current playhead' },
     { key: config.setEndKey, scope: 'Editor Open', action: 'Set active section end boundary to current playhead' },
     { key: config.deleteKey, scope: 'Editor Open', action: 'Toggle Exclude / Restore on the active section' },
+    { key: config.speedKey, scope: 'Editor Open', action: 'Type custom numeric section speed (0-9, ., Enter)' },
     { key: config.joinKey, scope: 'Editor Open', action: 'Add / combine another video clip onto the timeline (file picker or playlist)' },
     { key: `${config.moveLeftKey} / ${config.moveRightKey}`, scope: 'Editor Open', action: 'Move active section earlier or later (or drag section horizontally)' },
     { key: 'Space', scope: 'Editor Open', action: 'Play / Pause preview across combined clips' },

@@ -61,12 +61,11 @@ local opts = {
     move_right_key    = "Alt+RIGHT",
     help_key          = "h",
     theme_key         = "c",
+    speed_key         = "x",
 
     -- Speed controls
-    speed_step        = 0.25,
     min_speed         = 0.25,
     max_speed         = 8.0,
-    speed_presets     = "0.5,1.0,1.5,2.0,4.0",
 
     -- Behavior
     snap_to_keyframes        = true,
@@ -329,15 +328,25 @@ local state = {
     pending_seek_t     = nil,
     seek_flush_timer   = nil,
     hitboxes           = {},
-    speed_presets      = {},
+    speed_input_active = false,
+    speed_input_buf    = "",
 
     -- In-OSD Help Page
     help_open          = false,
     help_tab           = 1,         -- 1 = Shortcuts, 2 = Guide & Status (used in compact/mini modal)
     help_bounds        = nil,
+
+    -- In-OSD Video File Picker Fallback (used when no OS dialog exists, e.g. minimal Linux/Flatpak/Wayland)
+    osd_picker_open    = false,
+    osd_picker_dir     = "",
+    osd_picker_entries = {},
+    osd_picker_cursor  = 1,
+    osd_picker_scroll  = 1,
+    osd_picker_bounds  = nil,
 }
 
 local forced_bindings = {}
+local speed_bindings = {}
 local render_scheduled = false
 
 --------------------------------------------------------------------------------
@@ -528,22 +537,6 @@ local function clamp(val, lo, hi)
     if val > hi then return hi end
     return val
 end
-
-local function parse_speed_presets(str)
-    local list = {}
-    for token in string.gmatch(str or "0.5,1.0,1.5,2.0,4.0", "[^,%s]+") do
-        local num = tonumber(token)
-        if num and num >= opts.min_speed and num <= opts.max_speed then
-            table.insert(list, num)
-        end
-    end
-    if #list == 0 then
-        list = { 0.5, 1.0, 1.5, 2.0, 4.0 }
-    end
-    return list
-end
-
-state.speed_presets = parse_speed_presets(opts.speed_presets)
 
 local function ass_escape(s)
     if not s then return "" end
@@ -1308,16 +1301,84 @@ end
 local function set_active_section_speed(new_speed)
     local sec = get_active_section()
     if not sec then return end
-    new_speed = clamp(math.floor(new_speed * 100 + 0.5) / 100, opts.min_speed, opts.max_speed)
+    local lo = math.min(opts.min_speed, opts.max_speed)
+    local hi = math.max(opts.min_speed, opts.max_speed)
+    new_speed = clamp(math.floor(new_speed * 100 + 0.5) / 100, lo, hi)
     sec.speed = new_speed
     sync_preview_speed(state.time_pos)
     schedule_render()
 end
 
-local function step_active_section_speed(delta)
+local function remove_speed_bindings()
+    for _, name in ipairs(speed_bindings) do
+        mp.remove_key_binding(name)
+    end
+    speed_bindings = {}
+end
+
+local function exit_speed_input(commit)
+    local buf = state.speed_input_buf
+    state.speed_input_active = false
+    state.speed_input_buf = ""
+    remove_speed_bindings()
+    if commit and buf and buf ~= "" then
+        local val = tonumber(buf)
+        if val and val > 0 then
+            set_active_section_speed(val)
+            return
+        else
+            mp.osd_message("Invalid speed value", 1.2)
+        end
+    end
+    schedule_render()
+end
+
+local function append_speed_char(ch)
+    if not state.speed_input_active then return end
+    if ch == "." then
+        if state.speed_input_buf:find("%.") then return end
+        if state.speed_input_buf == "" then
+            state.speed_input_buf = "0."
+        elseif #state.speed_input_buf < 6 then
+            state.speed_input_buf = state.speed_input_buf .. "."
+        end
+    else
+        if #state.speed_input_buf >= 6 then return end
+        state.speed_input_buf = state.speed_input_buf .. ch
+    end
+    schedule_render()
+end
+
+local function enter_speed_input()
+    if not state.active then return end
     local sec = get_active_section()
     if not sec then return end
-    set_active_section_speed(sec.speed + delta)
+    remove_speed_bindings()
+    state.speed_input_active = true
+    state.speed_input_buf = ""
+
+    local function add_spd_key(key, name, fn, flags)
+        mp.add_forced_key_binding(key, name, fn, flags)
+        table.insert(speed_bindings, name)
+    end
+
+    for d = 0, 9 do
+        local ds = tostring(d)
+        add_spd_key(ds, "trimmer-spd-d" .. ds, function() append_speed_char(ds) end, { repeatable = true })
+        add_spd_key("KP" .. ds, "trimmer-spd-kp" .. ds, function() append_speed_char(ds) end, { repeatable = true })
+    end
+    add_spd_key(".", "trimmer-spd-dot", function() append_speed_char(".") end)
+    add_spd_key("KP_DEC", "trimmer-spd-kpdot", function() append_speed_char(".") end)
+    add_spd_key("BS", "trimmer-spd-bs", function()
+        if #state.speed_input_buf > 0 then
+            state.speed_input_buf = state.speed_input_buf:sub(1, -2)
+            schedule_render()
+        end
+    end, { repeatable = true })
+    add_spd_key("ENTER", "trimmer-spd-enter", function() exit_speed_input(true) end)
+    add_spd_key("KP_ENTER", "trimmer-spd-kpenter", function() exit_speed_input(true) end)
+    add_spd_key("ESC", "trimmer-spd-esc", function() exit_speed_input(false) end)
+    schedule_render()
 end
 
 local function set_active_boundary(edge)
@@ -1398,6 +1459,9 @@ end
 
 local function select_section(idx, seek_to_start)
     if #state.sections == 0 then return end
+    if state.speed_input_active then
+        exit_speed_input(false)
+    end
     state.active_section = clamp(idx, 1, #state.sections)
     local sec = state.sections[state.active_section]
     if seek_to_start and sec then
@@ -1701,6 +1765,136 @@ local function find_unadded_playlist_file()
     return nil
 end
 
+local PICKER_VIDEO_EXTS = {
+    mp4 = true, mkv = true, webm = true, mov = true, avi = true,
+    flv = true, wmv = true, m4v = true, mpg = true, mpeg = true,
+    vob = true, ts = true, m2ts = true, mts = true, ogv = true,
+    ["3gp"] = true, mxf = true, rmvb = true, wtv = true, dv = true,
+    gif = true, webp = true, y4m = true, asf = true, mk3d = true,
+}
+
+local function normalize_picked_path(raw)
+    if not raw or raw == "" then return "" end
+    local s = raw:gsub("^%s+", ""):gsub("%s+$", "")
+    local line = s:match("^([^\r\n]+)")
+    if not line then return "" end
+    s = line:gsub("^%s+", ""):gsub("%s+$", "")
+    if s:sub(1, 7) == "file://" then
+        s = s:sub(8)
+        -- Strip optional localhost prefix (file://localhost/...)
+        if s:sub(1, 9) == "localhost" and s:sub(10, 10) == "/" then
+            s = s:sub(10)
+        end
+        s = s:gsub("%%(%x%x)", function(hex)
+            return string.char(tonumber(hex, 16))
+        end)
+    end
+    return s
+end
+
+local function get_picker_start_dir()
+    local cur_src = state.sources[state.current_src_idx or 1] or state.sources[1]
+    local ref_path = (cur_src and cur_src.path) or state.filepath
+    if ref_path and ref_path ~= "" and not is_uri(ref_path) then
+        local d = split_path(ref_path)
+        d = strip_trailing_sep(d)
+        local info = d ~= "" and utils.file_info(d) or nil
+        if info and info.is_dir then
+            return d
+        end
+    end
+    local cwd = utils.getcwd()
+    if cwd and cwd ~= "" then
+        local info = utils.file_info(cwd)
+        if info and info.is_dir then return strip_trailing_sep(cwd) end
+    end
+    local home = os.getenv("HOME") or os.getenv("USERPROFILE") or "/"
+    return strip_trailing_sep(home)
+end
+
+local function load_osd_picker_dir(dir_path)
+    local target = strip_trailing_sep(dir_path or "")
+    if target == "" then target = get_picker_start_dir() end
+    local entries = {}
+    local pdir = parent_dir(target)
+    if pdir then
+        table.insert(entries, { name = "..", path = pdir, is_dir = true, is_parent = true })
+    end
+
+    local dirs = utils.readdir(target, "dirs") or {}
+    table.sort(dirs, function(a, b) return a:lower() < b:lower() end)
+    for _, name in ipairs(dirs) do
+        if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "." then
+            table.insert(entries, {
+                name   = name,
+                path   = utils.join_path(target, name),
+                is_dir = true,
+            })
+        end
+    end
+
+    local files = utils.readdir(target, "files") or {}
+    table.sort(files, function(a, b) return a:lower() < b:lower() end)
+    for _, name in ipairs(files) do
+        if name:sub(1, 1) ~= "." then
+            local ext = (name:match("%.([^%.]+)$") or ""):lower()
+            if PICKER_VIDEO_EXTS[ext] then
+                table.insert(entries, {
+                    name   = name,
+                    path   = utils.join_path(target, name),
+                    is_dir = false,
+                })
+            end
+        end
+    end
+
+    state.osd_picker_dir     = target
+    state.osd_picker_entries = entries
+    state.osd_picker_cursor  = clamp(1, 1, math.max(1, #entries))
+    state.osd_picker_scroll  = 1
+end
+
+local function close_osd_picker()
+    if not state.osd_picker_open then return end
+    state.osd_picker_open   = false
+    state.osd_picker_bounds = nil
+    schedule_render()
+end
+
+local function open_osd_picker(dir_path)
+    state.help_open   = false
+    state.help_bounds = nil
+    state.dragging    = nil
+    load_osd_picker_dir(dir_path or get_picker_start_dir())
+    state.osd_picker_open = true
+    schedule_render()
+end
+
+local function activate_osd_picker_entry(entry)
+    if not entry then return end
+    if entry.is_dir then
+        load_osd_picker_dir(entry.path)
+        schedule_render()
+    elseif file_exists(entry.path) then
+        state.osd_picker_open   = false
+        state.osd_picker_bounds = nil
+        add_video_source(entry.path, true)
+    end
+end
+
+local function move_osd_picker_cursor(delta)
+    local total = #state.osd_picker_entries
+    if total == 0 then return end
+    state.osd_picker_cursor = clamp(state.osd_picker_cursor + delta, 1, total)
+    local vis = 10
+    if state.osd_picker_cursor < state.osd_picker_scroll then
+        state.osd_picker_scroll = state.osd_picker_cursor
+    elseif state.osd_picker_cursor >= state.osd_picker_scroll + vis then
+        state.osd_picker_scroll = state.osd_picker_cursor - vis + 1
+    end
+    schedule_render()
+end
+
 local function pick_and_add_video()
     -- 1. If mpv already has another file queued in its playlist, combine it right away
     local pl_next = find_unadded_playlist_file()
@@ -1713,6 +1907,8 @@ local function pick_and_add_video()
         mp.osd_message("File picker is already open...", 1.5)
         return
     end
+
+    local start_dir = get_picker_start_dir()
 
     -- 2. Otherwise open native OS file picker asynchronously
     local picker_args
@@ -1727,10 +1923,58 @@ local function pick_and_add_video()
             'POSIX path of (choose file with prompt "Select Video to Combine")'
         }
     else
-        picker_args = {
-            "sh", "-c",
-            'if command -v zenity >/dev/null 2>&1; then zenity --file-selection --title="Select Video to Combine"; elif command -v kdialog >/dev/null 2>&1; then kdialog --getopenfilename . --title "Select Video to Combine"; fi'
-        }
+        local linux_script = [===[
+START_DIR="$1"
+[ -d "$START_DIR" ] || START_DIR="$HOME"
+[ -d "$START_DIR" ] || START_DIR="."
+
+if command -v zenity >/dev/null 2>&1; then
+  exec zenity --file-selection --title="Select Video to Combine" --filename="${START_DIR%/}/"
+elif command -v qarma >/dev/null 2>&1; then
+  exec qarma --file-selection --title="Select Video to Combine" --filename="${START_DIR%/}/"
+elif command -v matedialog >/dev/null 2>&1; then
+  exec matedialog --file-selection --title="Select Video to Combine" --filename="${START_DIR%/}/"
+elif command -v kdialog >/dev/null 2>&1; then
+  exec kdialog --getopenfilename "$START_DIR" --title "Select Video to Combine"
+elif command -v yad >/dev/null 2>&1; then
+  exec yad --file --title="Select Video to Combine" --filename="${START_DIR%/}/"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - "$START_DIR" << 'PYEOF'
+import sys, os
+start_dir = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else os.path.expanduser("~")
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+    dlg = Gtk.FileChooserNative.new("Select Video to Combine", None, Gtk.FileChooserAction.OPEN, "Open", "Cancel")
+    dlg.set_current_folder(start_dir)
+    res = dlg.run()
+    fn = dlg.get_filename() if res == Gtk.ResponseType.ACCEPT else ""
+    dlg.destroy()
+    if fn:
+        print(fn)
+    sys.exit(0 if res in (Gtk.ResponseType.ACCEPT, Gtk.ResponseType.CANCEL, Gtk.ResponseType.DELETE_EVENT) else 1)
+except Exception:
+    pass
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    fn = filedialog.askopenfilename(initialdir=start_dir, title="Select Video to Combine")
+    root.destroy()
+    if fn:
+        print(fn)
+    sys.exit(0)
+except Exception:
+    sys.exit(127)
+PYEOF
+  exit $?
+else
+  exit 127
+fi
+]===]
+        picker_args = { "sh", "-c", linux_script, "mpv-trimmer-picker", start_dir }
     end
 
     mp.osd_message("Select second video to combine...", 2.0)
@@ -1742,14 +1986,29 @@ local function pick_and_add_video()
         args           = picker_args,
     }, function(success, result, err)
         state.picker_cmd = nil
-        if not success or not result then
-            mp.osd_message("File picker unavailable — drag a 2nd video onto mpv playlist and press " .. opts.join_key, 3.0)
-            return
-        end
-        local chosen = (result.stdout or ""):gsub("[\r\n]+$", "")
+        local chosen = result and normalize_picked_path(result.stdout or "") or ""
         if chosen ~= "" and file_exists(chosen) then
             add_video_source(chosen, true)
+            return
         end
+
+        local status = result and result.status or -1
+        -- Status 1 in zenity/kdialog/yad/qarma means user explicitly clicked Cancel
+        if success and result and status == 1 and chosen == "" then
+            return
+        end
+        if success and result and status == 0 and chosen == "" and (IS_WINDOWS or mp.get_property_native("platform") == "darwin") then
+            return
+        end
+
+        if result and result.stderr and result.stderr ~= "" then
+            msg.warn("Native file picker fallback (" .. tostring(status) .. "): " .. result.stderr:gsub("[\r\n]+$", ""))
+        elseif not success then
+            msg.warn("Native file picker failed: " .. tostring(err or "unavailable"))
+        end
+
+        -- Guaranteed zero-dependency fallback inside mpv OSD (ideal for minimal Linux / Flatpak / Wayland)
+        open_osd_picker(start_dir)
     end)
 end
 
@@ -2519,6 +2778,7 @@ local function draw_help_shortcuts_col(ass, x, y, w, h, show_heading)
         { opts.move_left_key .. " / Right",                     "Move / arrange active section order" },
         { opts.join_key,                                        "Add / combine another video clip" },
         { opts.delete_key,                                      "Cut (drop) or restore section" },
+        { opts.speed_key,                                       "Type numeric speed (0-9, ., Enter)" },
         { opts.play_pause_key,                                  "Play / Pause playback" },
         { opts.step_back_key .. " / " .. opts.step_fwd_key,     "Step backward / forward 1 frame" },
         { opts.prev_section_key .. " / " .. opts.next_section_key, "Select previous / next section" },
@@ -2693,6 +2953,104 @@ local function draw_help_page(ass)
         local max_c = math.max(18, math.floor(content_w / (footer_fs * 0.56)))
         draw_text(ass, mx + mw / 2, fy + footer_h / 2, truncate_right(footer_msg, max_c), footer_fs, opts.text_muted, 5, false)
     end
+end
+
+local function draw_osd_picker(ass)
+    local cw = state.canvas_w
+    local ch = state.canvas_h
+    local L  = LAYOUT
+
+    local mw = clamp(cw - 32, 260, 640)
+    local top_pad = 12
+    local bot_limit = math.max(210, L.panel_y - 10)
+    if bot_limit < 220 then bot_limit = ch - 12 end
+    local mh = clamp(bot_limit - top_pad, 200, 410)
+    local mx = math.floor((cw - mw) / 2)
+    local my = math.max(8, math.floor((bot_limit - mh) / 2))
+
+    state.osd_picker_bounds = { x = mx, y = my, w = mw, h = mh }
+
+    draw_rect(ass, 0, 0, cw, ch, "000000", "52", 0, nil, 0)
+    draw_rect(ass, mx, my, mw, mh, opts.panel_bg, "06", 8, opts.accent_color, 1.5)
+
+    local pad = mw < 380 and 10 or 16
+    local content_w = mw - pad * 2
+    local hdr_h = 44
+    local ftr_h = 36
+
+    draw_text(ass, mx + pad, my + 12, "Combine Video — Select File", mw < 380 and 13 or 15, opts.accent_color, 7, true)
+    local dir_chars = math.max(18, math.floor((content_w - 76) / 6.2))
+    draw_text(ass, mx + pad, my + 30, truncate_text(state.osd_picker_dir, dir_chars), 10, opts.text_muted, 7, false)
+
+    draw_button(ass, "picker_close", mx + mw - pad - 68, my + 9, 68, 26, "Close (Esc)", {
+        font_size = 11,
+        on_click  = close_osd_picker,
+    })
+
+    draw_rect(ass, mx + pad, my + hdr_h, content_w, 1, opts.panel_border, "55", 0, nil, 0)
+
+    local list_y = my + hdr_h + 6
+    local list_h = mh - hdr_h - ftr_h - 12
+    local row_h  = 24
+    local vis    = math.max(4, math.floor(list_h / row_h))
+    local entries = state.osd_picker_entries or {}
+    local total = #entries
+
+    if state.osd_picker_cursor < state.osd_picker_scroll then
+        state.osd_picker_scroll = state.osd_picker_cursor
+    elseif state.osd_picker_cursor >= state.osd_picker_scroll + vis then
+        state.osd_picker_scroll = state.osd_picker_cursor - vis + 1
+    end
+    state.osd_picker_scroll = clamp(state.osd_picker_scroll, 1, math.max(1, total - vis + 1))
+
+    if total == 0 then
+        draw_text(ass, mx + mw / 2, list_y + list_h / 2, "No video files or subfolders found here", 12, opts.text_muted, 5, false)
+    else
+        local max_name = math.max(18, math.floor((content_w - 64) / 6.8))
+        for row_i = 0, vis - 1 do
+            local idx = state.osd_picker_scroll + row_i
+            local ent = entries[idx]
+            if not ent then break end
+            local ry = list_y + row_i * row_h
+            local is_sel = (idx == state.osd_picker_cursor)
+            local hovered = point_in_rect(state.mouse_x, state.mouse_y, mx + pad, ry, content_w, row_h - 2)
+            local bg = is_sel and opts.accent_color or (hovered and opts.btn_hover or opts.btn_bg)
+            local fg = is_sel and opts.active_text_color or (ent.is_dir and opts.accent_color or opts.text_color)
+            draw_rect(ass, mx + pad, ry, content_w, row_h - 2, bg, is_sel and "12" or (hovered and "20" or "55"), 4, is_sel and opts.accent_color or opts.panel_border, is_sel and 1 or 0)
+            local tag = ent.is_dir and "[DIR] " or "[VID] "
+            local label = tag .. truncate_right(ent.name, max_name)
+            draw_text(ass, mx + pad + 8, ry + (row_h - 2) / 2, label, 11, fg, 4, is_sel or ent.is_dir)
+            register_hitbox("picker_item_" .. idx, mx + pad, ry, content_w, row_h - 2, function()
+                state.osd_picker_cursor = idx
+                activate_osd_picker_entry(ent)
+            end)
+        end
+    end
+
+    local fy = my + mh - ftr_h
+    draw_rect(ass, mx + pad, fy, content_w, 1, opts.panel_border, "50", 0, nil, 0)
+    draw_button(ass, "picker_up", mx + pad, fy + 6, 62, 24, "Up (..)", {
+        font_size = 10,
+        disabled  = not parent_dir(state.osd_picker_dir),
+        on_click  = function()
+            local p = parent_dir(state.osd_picker_dir)
+            if p then load_osd_picker_dir(p); schedule_render() end
+        end,
+    })
+    draw_button(ass, "picker_pgup", mx + pad + 68, fy + 6, 52, 24, "Prev", {
+        font_size = 10,
+        disabled  = state.osd_picker_scroll <= 1,
+        on_click  = function() move_osd_picker_cursor(-math.max(1, vis - 1)) end,
+    })
+    draw_button(ass, "picker_pgdn", mx + pad + 126, fy + 6, 52, 24, "Next", {
+        font_size = 10,
+        disabled  = (state.osd_picker_scroll + vis - 1) >= total,
+        on_click  = function() move_osd_picker_cursor(math.max(1, vis - 1)) end,
+    })
+    local hint_x = mx + pad + 186
+    local hint_w = math.max(40, (mx + mw - pad) - hint_x)
+    local hint_max = math.max(12, math.floor(hint_w / 5.8))
+    draw_text(ass, mx + mw - pad, fy + 18, truncate_right("Click file or UP/DOWN + Enter", hint_max), 10, opts.text_muted, 6, false)
 end
 
 --------------------------------------------------------------------------------
@@ -3079,22 +3437,31 @@ local function render_ui()
         }
         layout_button_row(ass, row_ctrl, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
 
+        local spd_str = format_speed(cur_spd)
+        local spd_typed = (state.speed_input_buf ~= "" and state.speed_input_buf or "_") .. "x"
+        local spd_lbl_full = state.speed_input_active
+            and ("Speed: " .. spd_typed .. " [Ent]")
+            or ("Speed: " .. spd_str .. " (" .. opts.speed_key .. ")")
+        local spd_lbl_compact = state.speed_input_active
+            and ("Spd:" .. spd_typed)
+            or ("Spd: " .. spd_str)
+
         local row_speed = {
-            { id = "spd_minus", label = "-", weight = 0.6, disabled = not sec or cur_spd <= opts.min_speed, on_click = function() step_active_section_speed(-opts.speed_step) end },
-            { id = "spd_plus",  label = "+", weight = 0.6, disabled = not sec or cur_spd >= opts.max_speed, on_click = function() step_active_section_speed(opts.speed_step) end },
+            {
+                id       = "speed_input",
+                label    = full and spd_lbl_full or spd_lbl_compact,
+                weight   = full and 2.5 or 1.85,
+                active   = state.speed_input_active,
+                disabled = not sec,
+                on_click = function()
+                    if state.speed_input_active then
+                        exit_speed_input(true)
+                    else
+                        enter_speed_input()
+                    end
+                end,
+            },
         }
-        for i, preset in ipairs(state.speed_presets) do
-            if i <= 5 then
-                local is_cur = sec and math.abs(cur_spd - preset) < 0.005
-                table.insert(row_speed, {
-                    id       = "spd_p_" .. i,
-                    label    = format_speed(preset),
-                    weight   = 0.9,
-                    active   = is_cur,
-                    on_click = function() set_active_section_speed(preset) end,
-                })
-            end
-        end
         table.insert(row_speed, {
             id       = "audio_cycle",
             label    = full and audio_lbl_full or audio_lbl_short,
@@ -3153,25 +3520,28 @@ local function render_ui()
         }
         layout_button_row(ass, row_a, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
 
+        local spd_str = format_speed(cur_spd)
+        local spd_typed = (state.speed_input_buf ~= "" and state.speed_input_buf or "_") .. "x"
         local row_b = {
             { id = "exclude",   label = is_excluded and "Keep" or "Cut", weight = 1.0, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
             { id = "join_vid",  label = "+Vid",                          weight = 1.0, active = multi_clips, on_click = pick_and_add_video },
             { id = "loop",      label = "Loop",                          weight = 0.9, active = state.loop_active, on_click = toggle_loop },
             { id = "snap",      label = "KF",                            weight = 0.75, active = state.snap_keyframes, on_click = toggle_snap },
-            { id = "spd_minus", label = "-",                             weight = 0.65, disabled = not sec or cur_spd <= opts.min_speed, on_click = function() step_active_section_speed(-opts.speed_step) end },
-            { id = "spd_plus",  label = "+",                             weight = 0.65, disabled = not sec or cur_spd >= opts.max_speed, on_click = function() step_active_section_speed(opts.speed_step) end },
+            {
+                id       = "speed_input",
+                label    = state.speed_input_active and ("Spd:" .. spd_typed) or ("Spd:" .. spd_str),
+                weight   = 1.65,
+                active   = state.speed_input_active,
+                disabled = not sec,
+                on_click = function()
+                    if state.speed_input_active then
+                        exit_speed_input(true)
+                    else
+                        enter_speed_input()
+                    end
+                end,
+            },
         }
-        local mini_presets = { 0.5, 1.0, 2.0 }
-        for i, preset in ipairs(mini_presets) do
-            local is_cur = sec and math.abs(cur_spd - preset) < 0.005
-            table.insert(row_b, {
-                id       = "spd_m_" .. i,
-                label    = format_speed(preset),
-                weight   = 0.9,
-                active   = is_cur,
-                on_click = function() set_active_section_speed(preset) end,
-            })
-        end
         layout_button_row(ass, row_b, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
 
         local row_c = {
@@ -3191,6 +3561,12 @@ local function render_ui()
         draw_help_page(ass)
     else
         state.help_bounds = nil
+    end
+
+    if state.osd_picker_open then
+        draw_osd_picker(ass)
+    else
+        state.osd_picker_bounds = nil
     end
 
     main_overlay.data = ass.text
@@ -3512,16 +3888,30 @@ local function on_mouse_left(event)
     for i = #state.hitboxes, 1, -1 do
         local hb = state.hitboxes[i]
         if point_in_rect(mx, my, hb.x, hb.y, hb.w, hb.h) then
+            if state.speed_input_active and hb.id ~= "speed_input" then
+                exit_speed_input(true)
+            end
             if hb.on_click then hb.on_click() end
             return
         end
     end
 
-    -- When Help modal is open, clicking outside closes it and blocks clicks to the timeline underneath
+    if state.speed_input_active then
+        exit_speed_input(true)
+    end
+
+    -- When Help modal or In-OSD Picker is open, clicking outside closes it and blocks clicks underneath
     if state.help_open then
         local b = state.help_bounds
         if b and not point_in_rect(mx, my, b.x, b.y, b.w, b.h) then
             close_help()
+        end
+        return
+    end
+    if state.osd_picker_open then
+        local b = state.osd_picker_bounds
+        if b and not point_in_rect(mx, my, b.x, b.y, b.w, b.h) then
+            close_osd_picker()
         end
         return
     end
@@ -3592,7 +3982,7 @@ end
 
 local function guard_help(fn)
     return function()
-        if state.help_open then return end
+        if state.help_open or state.osd_picker_open then return end
         fn()
     end
 end
@@ -3602,37 +3992,81 @@ local function enable_forced_bindings()
     bind_forced("MBTN_LEFT",             "trimmer-mbtn-left",     on_mouse_left, { complex = true })
     bind_forced("MBTN_LEFT_DBL",         "trimmer-mbtn-left-dbl", function() end)
     bind_forced("MOUSE_MOVE",            "trimmer-mouse-move",    on_mouse_move)
-    bind_forced("WHEEL_UP",              "trimmer-wheel-up",     guard_help(function() on_wheel_scrub(opts.wheel_seek_step) end))
-    bind_forced("WHEEL_DOWN",            "trimmer-wheel-down",   guard_help(function() on_wheel_scrub(-opts.wheel_seek_step) end))
-    bind_forced("Shift+WHEEL_UP",        "trimmer-wheel-fstep",  guard_help(function() mp.command("frame-step") end))
-    bind_forced("Shift+WHEEL_DOWN",      "trimmer-wheel-bstep",  guard_help(function() mp.command("frame-back-step") end))
-    bind_forced(opts.split_key,          "trimmer-split",        guard_help(split_at_playhead))
-    bind_forced(opts.set_start_key,      "trimmer-set-start",    guard_help(function() set_active_boundary("start") end))
-    bind_forced(opts.set_end_key,        "trimmer-set-end",      guard_help(function() set_active_boundary("end") end))
-    bind_forced(opts.delete_key,         "trimmer-delete",       guard_help(toggle_exclude_active))
-    bind_forced(opts.join_key,           "trimmer-join-video",   guard_help(pick_and_add_video))
-    bind_forced(opts.move_left_key,      "trimmer-move-left",    guard_help(function() shift_active_section(-1) end))
-    bind_forced(opts.move_right_key,     "trimmer-move-right",   guard_help(function() shift_active_section(1) end))
-    bind_forced(opts.play_pause_key,     "trimmer-play-pause",   guard_help(function() mp.command("cycle pause") end))
-    bind_forced(opts.step_back_key,      "trimmer-step-back",    guard_help(function() mp.command("frame-back-step") end), { repeatable = true })
-    bind_forced(opts.step_fwd_key,       "trimmer-step-fwd",     guard_help(function() mp.command("frame-step") end), { repeatable = true })
-    bind_forced(opts.prev_section_key,   "trimmer-prev-sec",     guard_help(function() select_section(state.active_section - 1, true) end))
-    bind_forced(opts.next_section_key,   "trimmer-next-sec",     guard_help(function() select_section(state.active_section + 1, true) end))
-    bind_forced(opts.snap_key,           "trimmer-snap",         guard_help(toggle_snap))
-    bind_forced(opts.loop_key,           "trimmer-loop",         guard_help(toggle_loop))
-    bind_forced(opts.mute_key,           "trimmer-mute",         guard_help(toggle_mute))
-    bind_forced(opts.audio_cycle_key,    "trimmer-audio",        guard_help(cycle_audio_track))
-    bind_forced(opts.export_key,         "trimmer-export",       guard_help(run_export))
-    bind_forced(opts.preview_export_key, "trimmer-preview-out",  guard_help(preview_last_export))
-    bind_forced(opts.help_key,           "trimmer-help",         toggle_help)
-    bind_forced(opts.theme_key,          "trimmer-theme",        cycle_theme)
-    bind_forced("?",                     "trimmer-help-qmark",   toggle_help)
-    bind_forced("F1",                    "trimmer-help-f1",      toggle_help)
-    bind_forced("1",                     "trimmer-help-tab1",    function() if state.help_open then set_help_tab(1) end end)
-    bind_forced("2",                     "trimmer-help-tab2",    function() if state.help_open then set_help_tab(2) end end)
-    bind_forced("TAB",                   "trimmer-help-tabnext", function() if state.help_open then set_help_tab(state.help_tab == 1 and 2 or 1) end end)
-    bind_forced("ESC",                   "trimmer-close-esc",    function()
-        if state.help_open then
+    bind_forced("WHEEL_UP",              "trimmer-wheel-up",      function()
+        if state.osd_picker_open then move_osd_picker_cursor(-1); return end
+        if state.help_open then return end
+        on_wheel_scrub(opts.wheel_seek_step)
+    end)
+    bind_forced("WHEEL_DOWN",            "trimmer-wheel-down",    function()
+        if state.osd_picker_open then move_osd_picker_cursor(1); return end
+        if state.help_open then return end
+        on_wheel_scrub(-opts.wheel_seek_step)
+    end)
+    bind_forced("Shift+WHEEL_UP",        "trimmer-wheel-fstep",   guard_help(function() mp.command("frame-step") end))
+    bind_forced("Shift+WHEEL_DOWN",      "trimmer-wheel-bstep",   guard_help(function() mp.command("frame-back-step") end))
+    bind_forced(opts.split_key,          "trimmer-split",         guard_help(split_at_playhead))
+    bind_forced(opts.set_start_key,      "trimmer-set-start",     guard_help(function() set_active_boundary("start") end))
+    bind_forced(opts.set_end_key,        "trimmer-set-end",       guard_help(function() set_active_boundary("end") end))
+    bind_forced(opts.delete_key,         "trimmer-delete",        guard_help(toggle_exclude_active))
+    bind_forced(opts.join_key,           "trimmer-join-video",    guard_help(pick_and_add_video))
+    bind_forced(opts.move_left_key,      "trimmer-move-left",     guard_help(function() shift_active_section(-1) end))
+    bind_forced(opts.move_right_key,     "trimmer-move-right",    guard_help(function() shift_active_section(1) end))
+    bind_forced(opts.play_pause_key,     "trimmer-play-pause",    guard_help(function() mp.command("cycle pause") end))
+    bind_forced(opts.step_back_key,      "trimmer-step-back",     guard_help(function() mp.command("frame-back-step") end), { repeatable = true })
+    bind_forced(opts.step_fwd_key,       "trimmer-step-fwd",      guard_help(function() mp.command("frame-step") end), { repeatable = true })
+    bind_forced(opts.prev_section_key,   "trimmer-prev-sec",      function()
+        if state.osd_picker_open then move_osd_picker_cursor(-1); return end
+        if state.help_open then return end
+        select_section(state.active_section - 1, true)
+    end, { repeatable = true })
+    bind_forced(opts.next_section_key,   "trimmer-next-sec",      function()
+        if state.osd_picker_open then move_osd_picker_cursor(1); return end
+        if state.help_open then return end
+        select_section(state.active_section + 1, true)
+    end, { repeatable = true })
+    bind_forced(opts.snap_key,           "trimmer-snap",          guard_help(toggle_snap))
+    bind_forced(opts.loop_key,           "trimmer-loop",          guard_help(toggle_loop))
+    bind_forced(opts.mute_key,           "trimmer-mute",          guard_help(toggle_mute))
+    bind_forced(opts.audio_cycle_key,    "trimmer-audio",         guard_help(cycle_audio_track))
+    bind_forced(opts.export_key,         "trimmer-export",        function()
+        if state.speed_input_active then
+            exit_speed_input(true)
+            return
+        end
+        if state.osd_picker_open then
+            activate_osd_picker_entry(state.osd_picker_entries[state.osd_picker_cursor])
+            return
+        end
+        if state.help_open then return end
+        run_export()
+    end)
+    bind_forced(opts.speed_key,          "trimmer-speed-input",   guard_help(function()
+        if state.speed_input_active then
+            exit_speed_input(false)
+        else
+            enter_speed_input()
+        end
+    end))
+    bind_forced("BS",                    "trimmer-picker-up",     function()
+        if state.osd_picker_open then
+            local p = parent_dir(state.osd_picker_dir)
+            if p then load_osd_picker_dir(p); schedule_render() end
+        end
+    end)
+    bind_forced(opts.preview_export_key, "trimmer-preview-out",   guard_help(preview_last_export))
+    bind_forced(opts.help_key,           "trimmer-help",          function() close_osd_picker(); toggle_help() end)
+    bind_forced(opts.theme_key,          "trimmer-theme",         cycle_theme)
+    bind_forced("?",                     "trimmer-help-qmark",    function() close_osd_picker(); toggle_help() end)
+    bind_forced("F1",                    "trimmer-help-f1",       function() close_osd_picker(); toggle_help() end)
+    bind_forced("1",                     "trimmer-help-tab1",     function() if state.help_open then set_help_tab(1) end end)
+    bind_forced("2",                     "trimmer-help-tab2",     function() if state.help_open then set_help_tab(2) end end)
+    bind_forced("TAB",                   "trimmer-help-tabnext",  function() if state.help_open then set_help_tab(state.help_tab == 1 and 2 or 1) end end)
+    bind_forced("ESC",                   "trimmer-close-esc",     function()
+        if state.speed_input_active then
+            exit_speed_input(false)
+        elseif state.osd_picker_open then
+            close_osd_picker()
+        elseif state.help_open then
             close_help()
         else
             mp.commandv("script-binding", "trimmer-toggle")
@@ -3641,6 +4075,7 @@ local function enable_forced_bindings()
 end
 
 local function disable_forced_bindings()
+    remove_speed_bindings()
     for _, name in ipairs(forced_bindings) do
         mp.remove_key_binding(name)
     end
@@ -3673,9 +4108,13 @@ local function toggle_editor()
     else
         stop_drag_poll()
         flush_pending_seek()
-        state.dragging    = nil
-        state.help_open   = false
-        state.help_bounds = nil
+        state.dragging           = nil
+        state.speed_input_active = false
+        state.speed_input_buf    = ""
+        state.help_open          = false
+        state.help_bounds        = nil
+        state.osd_picker_open    = false
+        state.osd_picker_bounds  = nil
         disable_forced_bindings()
         main_overlay:remove()
         mp.set_property("ab-loop-a", "no")
@@ -3795,8 +4234,11 @@ local function handle_file_loaded()
     state.loop_active      = false
     state.current_src_idx  = 1
     stop_drag_poll()
-    state.dragging         = nil
-    state.pending_seek_t   = nil
+    state.dragging           = nil
+    state.speed_input_active = false
+    state.speed_input_buf    = ""
+    remove_speed_bindings()
+    state.pending_seek_t     = nil
     if state.seek_flush_timer then
         state.seek_flush_timer:kill()
         state.seek_flush_timer = nil

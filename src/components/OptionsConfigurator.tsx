@@ -340,25 +340,28 @@ export function OptionsConfigurator({
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[var(--studio-muted)]">Speed Step</span>
+                <span className="text-xs text-[var(--studio-muted)]">Min Speed (x)</span>
                 <input
                   type="number"
                   step={0.05}
                   min={0.05}
-                  max={1}
-                  value={config.speedStep}
-                  onChange={(e) => update('speedStep', Number(e.target.value) || 0.25)}
+                  max={2}
+                  value={config.minSpeed}
+                  onChange={(e) => update('minSpeed', Number(e.target.value) || 0.25)}
                   className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono tabular-nums text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[var(--studio-muted)]">Speed Presets</span>
+                <span className="text-xs text-[var(--studio-muted)]">Max Speed (x)</span>
                 <input
-                  type="text"
-                  value={config.speedPresets}
-                  onChange={(e) => update('speedPresets', e.target.value)}
-                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
+                  type="number"
+                  step={0.5}
+                  min={1}
+                  max={100}
+                  value={config.maxSpeed}
+                  onChange={(e) => update('maxSpeed', Number(e.target.value) || 8.0)}
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono tabular-nums text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
 
@@ -426,6 +429,7 @@ export function OptionsConfigurator({
                   ['moveLeftKey', 'Move Left'],
                   ['moveRightKey', 'Move Right'],
                   ['previewExportKey', 'ffplay'],
+                  ['speedKey', 'Speed Input'],
                   ['helpKey', 'Help'],
                   ['themeKey', 'Theme'],
                 ] as const

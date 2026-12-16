@@ -315,12 +315,15 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   const [liveMpvSpeed, setLiveMpvSpeed] = useState(1.0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTab, setHelpTab] = useState<1 | 2>(1);
+  const [speedEditing, setSpeedEditing] = useState(false);
+  const [speedDraft, setSpeedDraft] = useState('1.0');
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const combineInputRef = useRef<HTMLInputElement | null>(null);
+  const speedInputRef = useRef<HTMLInputElement | null>(null);
   const pendingVideoSeekRef = useRef<number | null>(null);
   const exportTimerRef = useRef<number | null>(null);
   const dismissTimerRef = useRef<number | null>(null);
@@ -337,14 +340,6 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     () => computeResponsiveLayout(winPreset.w, winPreset.h, config.uiScale),
     [winPreset.w, winPreset.h, config.uiScale]
   );
-
-  const speedPresets = useMemo(() => {
-    const parsed = config.speedPresets
-      .split(',')
-      .map((s) => parseFloat(s.trim()))
-      .filter((n) => Number.isFinite(n) && n >= 0.25 && n <= 8.0);
-    return parsed.length > 0 ? parsed.slice(0, 5) : [0.5, 1.0, 1.5, 2.0, 4.0];
-  }, [config.speedPresets]);
 
   const safeActiveIdx = clamp(activeIdx, 0, Math.max(0, sections.length - 1));
   const activeSection = sections[safeActiveIdx] ?? null;
@@ -860,13 +855,52 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
   const setActiveSpeed = useCallback(
     (spd: number) => {
-      const clamped = clamp(Math.round(spd * 100) / 100, 0.25, 8.0);
+      const lo = Math.min(config.minSpeed, config.maxSpeed);
+      const hi = Math.max(config.minSpeed, config.maxSpeed);
+      const clamped = clamp(Math.round(spd * 100) / 100, lo, hi);
       setSections((prev) =>
         prev.map((s, i) => (i === safeActiveIdx ? { ...s, speed: clamped } : s))
       );
     },
-    [safeActiveIdx]
+    [safeActiveIdx, config.minSpeed, config.maxSpeed]
   );
+
+  const openSpeedInput = useCallback(() => {
+    if (!activeSection) return;
+    setSpeedDraft(String(activeSection.speed));
+    setSpeedEditing(true);
+  }, [activeSection]);
+
+  const commitSpeedInput = useCallback(() => {
+    const parsed = parseFloat(speedDraft);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      setActiveSpeed(parsed);
+    }
+    setSpeedEditing(false);
+  }, [speedDraft, setActiveSpeed]);
+
+  const cancelSpeedInput = useCallback(() => {
+    setSpeedEditing(false);
+  }, []);
+
+  useEffect(() => {
+    if (!editorActive || helpOpen || !activeSection) {
+      setSpeedEditing(false);
+    }
+  }, [editorActive, helpOpen, activeSection]);
+
+  useEffect(() => {
+    setSpeedEditing(false);
+  }, [safeActiveIdx]);
+
+  useEffect(() => {
+    if (!speedEditing) return;
+    const raf = window.requestAnimationFrame(() => {
+      speedInputRef.current?.focus();
+      speedInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [speedEditing]);
 
   const setActiveBoundary = useCallback(
     (edge: 'start' | 'end') => {
@@ -1143,6 +1177,9 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         } else {
           addDemoClip();
         }
+      } else if (e.key.toLowerCase() === config.speedKey.toLowerCase()) {
+        e.preventDefault();
+        openSpeedInput();
       } else if (e.key.toLowerCase() === config.splitKey.toLowerCase()) {
         e.preventDefault();
         splitAtPlayhead();
@@ -1742,16 +1779,16 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         { id: 'reset', label: full ? 'Reset' : 'Rst', weight: full ? 0.95 : 0.75, onClick: () => resetSections(primarySource.duration) },
       ];
 
+      const spdStr = formatSpeed(curSpd);
       const row2: FlexButtonItem[] = [
-        { id: 'spd_minus', label: '-', weight: 0.6, disabled: !activeSection || curSpd <= 0.25, onClick: () => activeSection && setActiveSpeed(curSpd - config.speedStep) },
-        { id: 'spd_plus', label: '+', weight: 0.6, disabled: !activeSection || curSpd >= 8.0, onClick: () => activeSection && setActiveSpeed(curSpd + config.speedStep) },
-        ...speedPresets.map((preset, i) => ({
-          id: `spd_p_${i}`,
-          label: formatSpeed(preset),
-          weight: 0.9,
-          active: !!activeSection && Math.abs(curSpd - preset) < 0.005,
-          onClick: () => setActiveSpeed(preset),
-        })),
+        {
+          id: 'speed_input',
+          label: full ? `Speed: ${spdStr} (${config.speedKey})` : `Spd: ${spdStr}`,
+          weight: full ? 2.5 : 1.85,
+          active: speedEditing,
+          disabled: !activeSection,
+          onClick: openSpeedInput,
+        },
         { id: 'audio_cycle', label: full ? `Audio: #${selectedAudioObj.id} (${selectedAudioObj.lang})` : `A:#${selectedAudioObj.id}`, weight: full ? 2.3 : 1.15, onClick: cycleAudioTrack },
         { id: 'mute', label: full ? (muteAudio ? 'Mute: ON' : 'Mute: OFF') : 'Mute', weight: full ? 1.45 : 1.1, variant: muteAudio ? 'danger' : 'default', onClick: () => setMuteAudio((v) => !v) },
         makeExportBtn(full ? `Export · ${exportModeShort}` : 'Export', full ? 2.45 : 1.85),
@@ -1783,15 +1820,14 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       { id: 'join_vid', label: '+Vid', weight: 1.0, active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
       { id: 'loop', label: 'Loop', weight: 0.9, active: loopActive, onClick: () => setLoopActive((v) => !v) },
       { id: 'snap', label: 'KF', weight: 0.75, active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
-      { id: 'spd_minus', label: '-', weight: 0.65, disabled: !activeSection || curSpd <= 0.25, onClick: () => activeSection && setActiveSpeed(curSpd - config.speedStep) },
-      { id: 'spd_plus', label: '+', weight: 0.65, disabled: !activeSection || curSpd >= 8.0, onClick: () => activeSection && setActiveSpeed(curSpd + config.speedStep) },
-      ...[0.5, 1.0, 2.0].map((preset, i) => ({
-        id: `spd_m_${i}`,
-        label: formatSpeed(preset),
-        weight: 0.9,
-        active: !!activeSection && Math.abs(curSpd - preset) < 0.005,
-        onClick: () => setActiveSpeed(preset),
-      })),
+      {
+        id: 'speed_input',
+        label: `Spd:${formatSpeed(curSpd)}`,
+        weight: 1.65,
+        active: speedEditing,
+        disabled: !activeSection,
+        onClick: openSpeedInput,
+      },
     ];
 
     const rowC: FlexButtonItem[] = [
@@ -1830,7 +1866,8 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     skipExcluded,
     resetSections,
     primarySource.duration,
-    speedPresets,
+    speedEditing,
+    openSpeedInput,
     selectedAudioObj,
     cycleAudioTrack,
     muteAudio,
@@ -1843,9 +1880,18 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     previewLastExport,
     onCycleTheme,
     seekTo,
-    setActiveSpeed,
     helpOpen,
   ]);
+
+  const speedBtnRect = useMemo(() => {
+    for (const row of buttonRows) {
+      const found = row.items.find((b) => b.id === 'speed_input');
+      if (found) {
+        return { x: found.x, y: row.y, w: found.w, h: L.btnH };
+      }
+    }
+    return null;
+  }, [buttonRows, L.btnH]);
 
   const infoFs = L.tier === 'full' ? 14 : L.tier === 'compact' ? 12 : 11;
   const btnFs = L.tier === 'full' ? 13 : L.tier === 'compact' ? 12 : 11;
@@ -2672,6 +2718,48 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
               )}
             </svg>
           )}
+
+          {/* Inline Numeric Speed Input Overlay */}
+          {editorActive && speedEditing && speedBtnRect && !helpOpen && (
+            <input
+              ref={speedInputRef}
+              type="text"
+              inputMode="decimal"
+              aria-label="Section speed multiplier"
+              value={speedDraft}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^0-9.]/g, '');
+                const firstDot = raw.indexOf('.');
+                const sanitized =
+                  firstDot >= 0
+                    ? raw.slice(0, firstDot + 1) + raw.slice(firstDot + 1).replace(/\./g, '')
+                    : raw;
+                setSpeedDraft(sanitized.slice(0, 6));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  commitSpeedInput();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelSpeedInput();
+                }
+              }}
+              onBlur={commitSpeedInput}
+              style={{
+                left: `${(speedBtnRect.x / L.canvasW) * 100}%`,
+                top: `${(speedBtnRect.y / L.canvasH) * 100}%`,
+                width: `${(speedBtnRect.w / L.canvasW) * 100}%`,
+                height: `${(speedBtnRect.h / L.canvasH) * 100}%`,
+                backgroundColor: palette.osdPanelBg,
+                color: palette.osdText,
+                borderColor: palette.osdAccent,
+              }}
+              className="absolute z-20 rounded border-2 px-1.5 text-center font-mono text-xs font-semibold outline-none shadow-md"
+            />
+          )}
         </div>
       </div>
 
@@ -3036,6 +3124,7 @@ function OsdHelpModal({
     [config.splitKey, 'Split section at playhead'],
     [`${config.setStartKey}  /  ${config.setEndKey}`, 'Set section In / Out to playhead'],
     [config.deleteKey, 'Cut (drop) or restore section'],
+    [config.speedKey, 'Type numeric speed (0-9, ., Enter)'],
     ['SPACE', 'Play / Pause across arranged clips'],
     ['LEFT / RIGHT', 'Step backward / forward 1 frame'],
     ['UP / DOWN', 'Select previous / next section'],

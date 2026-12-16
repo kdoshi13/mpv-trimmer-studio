@@ -316,9 +316,10 @@ export interface TrimmerConfig {
   moveRightKey: string;
   helpKey: string;
   themeKey: string;
+  speedKey: string;
   theme: ThemeId;
-  speedStep: number;
-  speedPresets: string;
+  minSpeed: number;
+  maxSpeed: number;
   snapToKeyframes: boolean;
   snapThresholdSec: number;
   skipExcludedInPreview: boolean;
@@ -352,9 +353,10 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   moveRightKey: 'Alt+RIGHT',
   helpKey: 'h',
   themeKey: 'c',
+  speedKey: 'x',
   theme: 'amber',
-  speedStep: 0.25,
-  speedPresets: '0.5,1.0,1.5,2.0,4.0',
+  minSpeed: 0.25,
+  maxSpeed: 8.0,
   snapToKeyframes: true,
   snapThresholdSec: 0.75,
   skipExcludedInPreview: true,
@@ -952,9 +954,10 @@ export function generateConfFile(cfg: TrimmerConfig): string {
     `move_right_key=${cfg.moveRightKey}`,
     `help_key=${cfg.helpKey}`,
     `theme_key=${cfg.themeKey}`,
+    `speed_key=${cfg.speedKey}`,
     `theme=${cfg.theme}`,
-    `speed_step=${cfg.speedStep}`,
-    `speed_presets=${cfg.speedPresets}`,
+    `min_speed=${cfg.minSpeed}`,
+    `max_speed=${cfg.maxSpeed}`,
     `snap_to_keyframes=${cfg.snapToKeyframes ? 'yes' : 'no'}`,
     `snap_threshold_sec=${cfg.snapThresholdSec}`,
     `skip_excluded_in_preview=${cfg.skipExcludedInPreview ? 'yes' : 'no'}`,
@@ -994,9 +997,10 @@ export function applyConfigToLua(baseLua: string, cfg: TrimmerConfig): string {
     [/move_right_key\s*=\s*"[^"]*"/, `move_right_key    = "${esc(cfg.moveRightKey)}"`],
     [/help_key\s*=\s*"[^"]*"/, `help_key          = "${esc(cfg.helpKey)}"`],
     [/theme_key\s*=\s*"[^"]*"/, `theme_key         = "${esc(cfg.themeKey)}"`],
+    [/speed_key\s*=\s*"[^"]*"/, `speed_key         = "${esc(cfg.speedKey)}"`],
     [/theme\s*=\s*"[^"]*"/, `theme              = "${esc(cfg.theme)}"`],
-    [/speed_step\s*=\s*[\d.]+/, `speed_step        = ${cfg.speedStep}`],
-    [/speed_presets\s*=\s*"[^"]*"/, `speed_presets     = "${esc(cfg.speedPresets)}"`],
+    [/min_speed\s*=\s*[\d.]+/, `min_speed         = ${cfg.minSpeed}`],
+    [/max_speed\s*=\s*[\d.]+/, `max_speed         = ${cfg.maxSpeed}`],
     [
       /snap_to_keyframes\s*=\s*(true|false)/,
       `snap_to_keyframes        = ${cfg.snapToKeyframes ? 'true' : 'false'}`,
