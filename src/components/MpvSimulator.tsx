@@ -87,6 +87,8 @@ type DragState =
       kind: 'start';
       secIdx: number;
       linkedIdx: number | null;
+      origStart: number;
+      origEnd: number;
       slotStart: number;
       slotEnd: number;
       totalDur: number;
@@ -95,6 +97,8 @@ type DragState =
       kind: 'end';
       secIdx: number;
       linkedIdx: number | null;
+      origStart: number;
+      origEnd: number;
       slotStart: number;
       slotEnd: number;
       totalDur: number;
@@ -298,6 +302,13 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
   const [hoverOsd, setHoverOsd] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState<DragState>(null);
+  const dragRef = useRef<DragState>(null);
+  const sectionsRef = useRef<Section[]>(sections);
+  sectionsRef.current = sections;
+  const updateDragging = useCallback((next: DragState) => {
+    dragRef.current = next;
+    setDragging(next);
+  }, []);
   const [exportBadge, setExportBadge] = useState<ExportBadgeState | null>(null);
   const [lastExportPath, setLastExportPath] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -859,7 +870,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
   const setActiveBoundary = useCallback(
     (edge: 'start' | 'end') => {
-      const secObj = sections[safeActiveIdx];
+      const secObj = sectionsRef.current[safeActiveIdx];
       if (!secObj) return;
       const srcIdx = secObj.srcIdx ?? 1;
       if (srcIdx !== activeSrcIdx) {
@@ -874,37 +885,98 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         config.snapThresholdSec
       );
       const t = snap.time;
-      setSections((prev) => {
-        const next = prev.map((s) => ({ ...s }));
-        const sec = next[safeActiveIdx];
-        if (!sec) return prev;
-        if (edge === 'start') {
-          const prevSec = next[safeActiveIdx - 1];
-          const samePrev =
-            prevSec &&
-            (prevSec.srcIdx ?? 1) === srcIdx &&
-            Math.abs(prevSec.endTime - sec.startTime) < 0.02;
-          const lo = samePrev ? prevSec.startTime + MIN_SEC_DUR : 0;
-          const hi = sec.endTime - MIN_SEC_DUR;
-          const val = clamp(t, lo, hi);
-          if (samePrev) prevSec.endTime = val;
+      let nextActiveIdx = safeActiveIdx;
+
+      const cur = sectionsRef.current;
+      const next = cur.map((s) => ({ ...s }));
+      const sec = next[safeActiveIdx];
+      if (!sec) return;
+
+      if (edge === 'start') {
+        const prevSec = next[safeActiveIdx - 1];
+        const samePrev =
+          prevSec &&
+          (prevSec.srcIdx ?? 1) === srcIdx &&
+          Math.abs(prevSec.endTime - sec.startTime) < 0.02;
+
+        if (samePrev && prevSec.excluded) {
+          const val = clamp(t, prevSec.startTime, sec.endTime - MIN_SEC_DUR);
+          if (val <= prevSec.startTime + MIN_SEC_DUR) {
+            sec.startTime = prevSec.startTime;
+            next.splice(safeActiveIdx - 1, 1);
+            nextActiveIdx = Math.max(0, safeActiveIdx - 1);
+          } else {
+            prevSec.endTime = val;
+            sec.startTime = val;
+          }
+        } else if (!sec.excluded && t > sec.startTime + MIN_SEC_DUR) {
+          const val = clamp(t, sec.startTime + MIN_SEC_DUR, sec.endTime - MIN_SEC_DUR);
+          if (val > sec.startTime + MIN_SEC_DUR && sec.endTime - val >= MIN_SEC_DUR) {
+            const cutSec: Section = {
+              id: nextIdRef.current++,
+              srcIdx,
+              startTime: sec.startTime,
+              endTime: val,
+              speed: sec.speed,
+              excluded: true,
+            };
+            sec.startTime = val;
+            next.splice(safeActiveIdx, 0, cutSec);
+            nextActiveIdx = safeActiveIdx + 1;
+          }
+        } else if (samePrev) {
+          const val = clamp(t, prevSec.startTime + MIN_SEC_DUR, sec.endTime - MIN_SEC_DUR);
+          prevSec.endTime = val;
           sec.startTime = val;
         } else {
-          const nextSec = next[safeActiveIdx + 1];
-          const sameNext =
-            nextSec &&
-            (nextSec.srcIdx ?? 1) === srcIdx &&
-            Math.abs(nextSec.startTime - sec.endTime) < 0.02;
-          const lo = sec.startTime + MIN_SEC_DUR;
-          const hi = sameNext ? nextSec.endTime - MIN_SEC_DUR : srcObj.duration;
-          const val = clamp(t, lo, hi);
-          if (sameNext) nextSec.startTime = val;
-          sec.endTime = val;
+          sec.startTime = clamp(t, 0, sec.endTime - MIN_SEC_DUR);
         }
-        return next;
-      });
+      } else {
+        const nextSec = next[safeActiveIdx + 1];
+        const sameNext =
+          nextSec &&
+          (nextSec.srcIdx ?? 1) === srcIdx &&
+          Math.abs(nextSec.startTime - sec.endTime) < 0.02;
+
+        if (sameNext && nextSec.excluded) {
+          const val = clamp(t, sec.startTime + MIN_SEC_DUR, nextSec.endTime);
+          if (val >= nextSec.endTime - MIN_SEC_DUR) {
+            sec.endTime = nextSec.endTime;
+            next.splice(safeActiveIdx + 1, 1);
+          } else {
+            nextSec.startTime = val;
+            sec.endTime = val;
+          }
+        } else if (!sec.excluded && t < sec.endTime - MIN_SEC_DUR) {
+          const val = clamp(t, sec.startTime + MIN_SEC_DUR, sec.endTime - MIN_SEC_DUR);
+          if (val < sec.endTime - MIN_SEC_DUR && val - sec.startTime >= MIN_SEC_DUR) {
+            const cutSec: Section = {
+              id: nextIdRef.current++,
+              srcIdx,
+              startTime: val,
+              endTime: sec.endTime,
+              speed: sec.speed,
+              excluded: true,
+            };
+            sec.endTime = val;
+            next.splice(safeActiveIdx + 1, 0, cutSec);
+          }
+        } else if (sameNext) {
+          const val = clamp(t, sec.startTime + MIN_SEC_DUR, nextSec.endTime - MIN_SEC_DUR);
+          nextSec.startTime = val;
+          sec.endTime = val;
+        } else {
+          sec.endTime = clamp(t, sec.startTime + MIN_SEC_DUR, srcObj.duration);
+        }
+      }
+
+      sectionsRef.current = next;
+      setSections(next);
+      if (nextActiveIdx !== safeActiveIdx) {
+        setActiveIdx(nextActiveIdx);
+      }
     },
-    [sections, safeActiveIdx, activeSrcIdx, sources, currentSource, timePos, snapKeyframes, config.snapThresholdSec, seekTo]
+    [safeActiveIdx, activeSrcIdx, sources, currentSource, timePos, snapKeyframes, config.snapThresholdSec, seekTo]
   );
 
   const cycleAudioTrack = useCallback(() => {
@@ -992,7 +1064,17 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
-      if (e.key.toLowerCase() === config.toggleKey.toLowerCase()) {
+      const parts = config.toggleKey.toLowerCase().split('+').map((s) => s.trim());
+      const mainKey = parts[parts.length - 1] || 't';
+      const needCtrl = parts.includes('ctrl');
+      const needAlt = parts.includes('alt');
+      const needShift = parts.includes('shift');
+      if (
+        e.key.toLowerCase() === mainKey &&
+        e.ctrlKey === needCtrl &&
+        e.altKey === needAlt &&
+        (needShift ? e.shiftKey : true)
+      ) {
         e.preventDefault();
         setEditorActive((v) => {
           if (v) setHelpOpen(false);
@@ -1172,7 +1254,8 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   );
 
   const applyDragAtOsdX = useCallback(
-    (osdX: number, drag: DragState) => {
+    (osdX: number, dragArg: DragState) => {
+      const drag = dragRef.current ?? dragArg;
       if (!drag) return;
 
       if (drag.kind === 'scrub') {
@@ -1186,9 +1269,9 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       }
 
       if (drag.kind === 'dragPending') {
-        if (Math.abs(osdX - drag.startX) >= 7 && sections.length > 1) {
+        if (Math.abs(osdX - drag.startX) >= 7 && sectionsRef.current.length > 1) {
           const dropIdx = computeDropSlotIndex(osdX, drag.secIdx);
-          setDragging({
+          updateDragging({
             kind: 'reorder',
             secIdx: drag.secIdx,
             dropIdx,
@@ -1200,68 +1283,120 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
       if (drag.kind === 'reorder') {
         const dropIdx = computeDropSlotIndex(osdX, drag.secIdx);
-        setDragging((prev) =>
-          prev && prev.kind === 'reorder' ? { ...prev, dropIdx } : prev
-        );
+        updateDragging({
+          kind: 'reorder',
+          secIdx: drag.secIdx,
+          dropIdx,
+          ghostW: drag.ghostW,
+        });
         return;
       }
 
       const targetTl = xToTime(osdX, drag.totalDur);
-      const secCur = sections[drag.secIdx];
-      if (!secCur) return;
-      const srcIdx = secCur.srcIdx ?? 1;
+      const curSections = sectionsRef.current;
+      const next = curSections.map((s) => ({ ...s }));
+      const sec = next[drag.secIdx];
+      if (!sec) return;
+      const srcIdx = sec.srcIdx ?? 1;
       const srcObj = sources[srcIdx - 1] ?? currentSource;
 
-      setSections((prev) => {
-        const next = prev.map((s) => ({ ...s }));
-        const sec = next[drag.secIdx];
-        if (!sec) return prev;
-
-        if (drag.kind === 'start') {
-          const prevSec = next[drag.secIdx - 1];
-          const isLinked = drag.linkedIdx !== null && prevSec;
-          const base = sec.startTime + (targetTl - drag.slotStart);
-          const { time: snapped } = findNearestKeyframe(
-            base,
-            srcObj.keyframes,
-            snapKeyframes,
-            config.snapThresholdSec
-          );
-          const lo = isLinked ? prevSec.startTime + MIN_SEC_DUR : 0;
-          const hi = sec.endTime - MIN_SEC_DUR;
-          const val = clamp(snapped, lo, hi);
+      if (drag.kind === 'start') {
+        const prevSec = next[drag.secIdx - 1];
+        const isLinked = drag.linkedIdx !== null && prevSec;
+        const base = drag.origStart + (targetTl - drag.slotStart);
+        const { time: snapped } = findNearestKeyframe(
+          base,
+          srcObj.keyframes,
+          snapKeyframes,
+          config.snapThresholdSec
+        );
+        const lo = isLinked ? prevSec.startTime + MIN_SEC_DUR : 0;
+        const hi = sec.endTime - MIN_SEC_DUR;
+        const val = clamp(snapped, lo, hi);
+        if (drag.linkedIdx === null && !sec.excluded && val > drag.origStart + MIN_SEC_DUR) {
+          const cutSec: Section = {
+            id: nextIdRef.current++,
+            srcIdx,
+            startTime: drag.origStart,
+            endTime: val,
+            speed: sec.speed,
+            excluded: true,
+          };
+          sec.startTime = val;
+          next.splice(drag.secIdx, 0, cutSec);
+          const delta = val - drag.origStart;
+          const nextDrag: DragState = {
+            kind: 'start',
+            secIdx: drag.secIdx + 1,
+            linkedIdx: drag.secIdx,
+            origStart: val,
+            origEnd: drag.origEnd,
+            slotStart: drag.slotStart + delta,
+            slotEnd: drag.slotEnd,
+            totalDur: drag.totalDur,
+          };
+          updateDragging(nextDrag);
+          setActiveIdx(nextDrag.secIdx);
+        } else {
           sec.startTime = val;
           if (isLinked) prevSec.endTime = val;
-          seekTo(val, srcIdx);
+        }
+        sectionsRef.current = next;
+        setSections(next);
+        seekTo(val, srcIdx);
+      } else {
+        const nextSec = next[drag.secIdx + 1];
+        const isLinked = drag.linkedIdx !== null && nextSec;
+        const base = drag.origEnd + (targetTl - drag.slotEnd);
+        const { time: snapped } = findNearestKeyframe(
+          base,
+          srcObj.keyframes,
+          snapKeyframes,
+          config.snapThresholdSec
+        );
+        const lo = sec.startTime + MIN_SEC_DUR;
+        const hi = isLinked ? nextSec.endTime - MIN_SEC_DUR : srcObj.duration;
+        const val = clamp(snapped, lo, hi);
+        if (drag.linkedIdx === null && !sec.excluded && val < drag.origEnd - MIN_SEC_DUR) {
+          const cutSec: Section = {
+            id: nextIdRef.current++,
+            srcIdx,
+            startTime: val,
+            endTime: drag.origEnd,
+            speed: sec.speed,
+            excluded: true,
+          };
+          sec.endTime = val;
+          next.splice(drag.secIdx + 1, 0, cutSec);
+          const delta = val - drag.origEnd;
+          updateDragging({
+            kind: 'end',
+            secIdx: drag.secIdx,
+            linkedIdx: drag.secIdx + 1,
+            origStart: drag.origStart,
+            origEnd: val,
+            slotStart: drag.slotStart,
+            slotEnd: drag.slotEnd + delta,
+            totalDur: drag.totalDur,
+          });
         } else {
-          const nextSec = next[drag.secIdx + 1];
-          const isLinked = drag.linkedIdx !== null && nextSec;
-          const base = sec.endTime + (targetTl - drag.slotEnd);
-          const { time: snapped } = findNearestKeyframe(
-            base,
-            srcObj.keyframes,
-            snapKeyframes,
-            config.snapThresholdSec
-          );
-          const lo = sec.startTime + MIN_SEC_DUR;
-          const hi = isLinked ? nextSec.endTime - MIN_SEC_DUR : srcObj.duration;
-          const val = clamp(snapped, lo, hi);
           sec.endTime = val;
           if (isLinked) nextSec.startTime = val;
-          seekTo(val, srcIdx);
         }
-        return next;
-      });
+        sectionsRef.current = next;
+        setSections(next);
+        seekTo(val, srcIdx);
+      }
     },
     [
       xToTime,
       dispDur,
       timelineToSource,
       seekTo,
-      sections,
       sources,
       currentSource,
       computeDropSlotIndex,
+      updateDragging,
       snapKeyframes,
       config.snapThresholdSec,
     ]
@@ -1272,21 +1407,22 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     const onMove = (e: PointerEvent) => {
       const osd = clientToOsd(e.clientX, e.clientY);
       setHoverOsd(osd);
-      applyDragAtOsdX(osd.x, dragging);
+      applyDragAtOsdX(osd.x, dragRef.current ?? dragging);
     };
     const onUp = (e: PointerEvent) => {
+      const activeDrag = dragRef.current ?? dragging;
       const osd = clientToOsd(e.clientX, e.clientY);
-      if (dragging.kind === 'dragPending') {
+      if (activeDrag.kind === 'dragPending') {
         const rawTl = xToTime(osd.x, dispDur);
         const mapped = timelineToSource(rawTl);
         if (mapped) {
           setActiveIdx(mapped.idx);
           seekTo(mapped.srcTime, mapped.srcIdx);
         }
-      } else if (dragging.kind === 'reorder') {
-        moveSection(dragging.secIdx, dragging.dropIdx);
+      } else if (activeDrag.kind === 'reorder') {
+        moveSection(activeDrag.secIdx, activeDrag.dropIdx);
       }
-      setDragging(null);
+      updateDragging(null);
     };
 
     window.addEventListener('pointermove', onMove);
@@ -1295,7 +1431,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [dragging, clientToOsd, applyDragAtOsdX, xToTime, dispDur, timelineToSource, seekTo, moveSection]);
+  }, [dragging, clientToOsd, applyDragAtOsdX, xToTime, dispDur, timelineToSource, seekTo, moveSection, updateDragging]);
 
   const handleTrackPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (helpOpen) return;
@@ -1307,7 +1443,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       const px = timeToX(tlPos, dispDur);
       if (Math.abs(osd.x - px) <= 12 && osd.y >= L.rulerY - 10 && osd.y <= L.timelineY + 2) {
         const drag: DragState = { kind: 'scrub' };
-        setDragging(drag);
+        updateDragging(drag);
         applyDragAtOsdX(osd.x, drag);
         return;
       }
@@ -1321,7 +1457,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       osd.y <= L.timelineY
     ) {
       const drag: DragState = { kind: 'scrub' };
-      setDragging(drag);
+      updateDragging(drag);
       applyDragAtOsdX(osd.x, drag);
       return;
     }
@@ -1352,11 +1488,13 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             kind: 'start',
             secIdx: i,
             linkedIdx,
+            origStart: s.startTime,
+            origEnd: s.endTime,
             slotStart: sl.slotStart,
             slotEnd: sl.slotEnd,
             totalDur: dispDur,
           };
-          setDragging(drag);
+          updateDragging(drag);
           applyDragAtOsdX(osd.x, drag);
           return;
         }
@@ -1373,11 +1511,13 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             kind: 'end',
             secIdx: i,
             linkedIdx,
+            origStart: s.startTime,
+            origEnd: s.endTime,
             slotStart: sl.slotStart,
             slotEnd: sl.slotEnd,
             totalDur: dispDur,
           };
-          setDragging(drag);
+          updateDragging(drag);
           applyDragAtOsdX(osd.x, drag);
           return;
         }
@@ -1618,7 +1758,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         { id: 'preview_out', label: full ? `ffplay (${config.previewExportKey})` : 'ffplay', weight: full ? 1.25 : 1.1, disabled: !lastExportPath, onClick: previewLastExport },
         { id: 'theme', label: full ? `Theme (${config.themeKey})` : 'Clr', weight: full ? 1.25 : 0.7, onClick: onCycleTheme },
         { id: 'help', label: full ? `Help (${config.helpKey})` : '?', weight: full ? 1.05 : 0.65, active: helpOpen, onClick: () => setHelpOpen((v) => !v) },
-        { id: 'close', label: full ? `Close (${config.toggleKey})` : 'Close', weight: full ? 1.2 : 1.0, onClick: () => { setHelpOpen(false); setEditorActive(false); } },
+        { id: 'close', label: full ? `Close (${config.toggleKey})` : 'Close', weight: full ? 1.35 : 1.0, onClick: () => { setHelpOpen(false); setEditorActive(false); } },
       ];
 
       return [

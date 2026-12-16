@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, RefreshCw } from 'lucide-react';
+import rawSetupPs1 from '../../portable_config/setup-trimmer.ps1?raw';
+import rawSetupSh from '../../portable_config/setup-trimmer.sh?raw';
 import { TrimmerConfig } from '../lib/trimmerEngine';
 import {
   detectClientPlatform,
@@ -16,21 +18,158 @@ interface InstallGuideProps {
   config: TrimmerConfig;
 }
 
-const PORTABLE_TREE = `mpv-portable/
+interface PlatformSetupGuide {
+  normalTitle: string;
+  normalPath: string;
+  normalSummary: string;
+  normalTree: string;
+  normalSteps: string[];
+  portableTitle: string;
+  portableSummary: string;
+  portableTree: string;
+  portableSteps: string[];
+  platformTipTitle: string;
+  platformTipBody: string;
+  platformCommand?: { label: string; command: string };
+}
+
+const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
+  windows: {
+    normalTitle: '01A. Windows — Normal Installation (System AppData)',
+    normalPath: '%APPDATA%\\mpv\\',
+    normalSummary:
+      'Use this when mpv and FFmpeg are installed normally (via WinGet, Scoop, or system PATH).',
+    normalTree: `%APPDATA%\\mpv\\
+├── mpv.conf
+├── input.conf
+├── script-opts\\
+│   └── trimmer.conf        (optional)
+└── scripts\\
+    └── trimmer.lua`,
+    normalSteps: [
+      'Install mpv and FFmpeg (WinGet / Scoop puts mpv, ffmpeg, ffprobe, and ffplay on PATH automatically).',
+      'Press Win+R, open %APPDATA%\\mpv\\, and copy trimmer.lua into scripts\\ plus mpv.conf, input.conf, and script-opts\\trimmer.conf.',
+      'Double-click any video file or open with mpv, then press Ctrl+t to open the trimmer.',
+    ],
+    portableTitle: '01B. Windows — Portable Folder (No System PATH Required)',
+    portableSummary:
+      'Keep mpv.exe, ffmpeg.exe, ffprobe.exe, ffplay.exe, and portable_config\\ together in one folder on any drive or USB.',
+    portableTree: `mpv-portable\\
 ├── mpv.exe
 ├── ffmpeg.exe
 ├── ffprobe.exe
 ├── ffplay.exe
 ├── register-portable-mpv.bat   (optional: double-click video files)
-└── portable_config/
+└── portable_config\\
     ├── mpv.conf
     ├── input.conf                (disables mouse double-click fullscreen)
-    ├── script-opts/
+    ├── script-opts\\
     │   └── trimmer.conf        (optional)
+    └── scripts\\
+        └── trimmer.lua`,
+    portableSteps: [
+      'Extract mpv.exe, ffmpeg.exe, ffprobe.exe, and ffplay.exe into the same mpv-portable\\ folder.',
+      'Place portable_config\\ directly beside mpv.exe. trimmer.lua auto-detects FFmpeg binaries via ~~exe_dir/.',
+      'Run register-portable-mpv.bat once if you want Windows Explorer double-clicks to launch portable mpv.',
+    ],
+    platformTipTitle: '02. Double-Click Video Files & Portable mpv.conf (Windows)',
+    platformTipBody:
+      'Windows launches mpv.exe with a different working directory when double-clicking videos. trimmer.lua resolves absolute paths automatically and saves exports beside the source video (or ~~exe_dir/exports).',
+  },
+  macos: {
+    normalTitle: '01A. macOS — Normal Installation (~/.config/mpv)',
+    normalPath: '~/.config/mpv/',
+    normalSummary:
+      'Use this with Homebrew or a standard mpv.app install in /Applications when FFmpeg is on your shell PATH.',
+    normalTree: `~/.config/mpv/
+├── mpv.conf
+├── input.conf
+├── script-opts/
+│   └── trimmer.conf        (optional)
+└── scripts/
+    └── trimmer.lua`,
+    normalSteps: [
+      'Run brew install mpv ffmpeg (installs mpv, ffmpeg, ffprobe, and ffplay onto /opt/homebrew/bin or /usr/local/bin).',
+      'Copy trimmer.lua to ~/.config/mpv/scripts/trimmer.lua and put mpv.conf, input.conf, and script-opts/trimmer.conf in ~/.config/mpv/.',
+      'Open any video with mpv or mpv.app and press Ctrl+t to launch the visual trimmer.',
+    ],
+    portableTitle: '01B. macOS — Portable Folder or Self-Contained mpv.app',
+    portableSummary:
+      'Place portable_config/ and the static ffmpeg, ffprobe, and ffplay binaries directly inside mpv.app/Contents/MacOS/ or a portable folder.',
+    portableTree: `mpv.app/Contents/MacOS/     (or mpv-portable/)
+├── mpv
+├── ffmpeg
+├── ffprobe
+├── ffplay
+└── portable_config/
+    ├── mpv.conf
+    ├── input.conf            (disables mouse double-click fullscreen)
+    ├── script-opts/
+    │   └── trimmer.conf    (optional)
     └── scripts/
-        └── trimmer.lua`;
+        └── trimmer.lua`,
+    portableSteps: [
+      'Copy static ffmpeg, ffprobe, and ffplay binaries next to the mpv binary inside mpv.app/Contents/MacOS/ (or your portable folder).',
+      'Make binaries executable and clear macOS Gatekeeper quarantine with the terminal command below.',
+      'Place portable_config/ next to mpv; trimmer.lua auto-resolves binaries from ~~exe_dir/ without Homebrew.',
+    ],
+    platformTipTitle: '02. macOS Permissions & Gatekeeper Note',
+    platformTipBody:
+      'Downloaded static macOS zip binaries are quarantined by Gatekeeper until cleared and marked executable. Also check mpv.conf (keep-open=yes) so finished clips stay open for trimming.',
+    platformCommand: {
+      label: 'Allow portable macOS ffmpeg / ffprobe / ffplay binaries',
+      command: 'chmod +x ffmpeg ffprobe ffplay && xattr -dr com.apple.quarantine .',
+    },
+  },
+  linux: {
+    normalTitle: '01A. Linux — Normal Installation (~/.config/mpv or Flatpak)',
+    normalPath: '~/.config/mpv/',
+    normalSummary:
+      'Use this with distro packages (apt, dnf, pacman) or Flatpak mpv.',
+    normalTree: `~/.config/mpv/              (Flatpak: ~/.var/app/io.mpv.Mpv/config/mpv/)
+├── mpv.conf
+├── input.conf
+├── script-opts/
+│   └── trimmer.conf        (optional)
+├── scripts/
+│   └── trimmer.lua
+└── bin/                    (optional Flatpak/custom ffmpeg location)`,
+    normalSteps: [
+      'Install mpv and ffmpeg from your distro repository (apt, dnf, or pacman), or install Flatpak io.mpv.Mpv.',
+      'Copy trimmer.lua into ~/.config/mpv/scripts/ (or ~/.var/app/io.mpv.Mpv/config/mpv/scripts/ for Flatpak) along with mpv.conf, input.conf, and script-opts/trimmer.conf.',
+      'For Flatpak sandboxed mpv, drop static ffmpeg, ffprobe, and ffplay inside its config/mpv/bin/ folder if host PATH is isolated.',
+    ],
+    portableTitle: '01B. Linux — Portable Folder / USB Setup',
+    portableSummary:
+      'Bundle static ffmpeg, ffprobe, ffplay, and portable_config/ beside a portable mpv executable (or launch system mpv with --config-dir).',
+    portableTree: `mpv-portable/
+├── mpv                     (or launch system mpv with --config-dir=./portable_config)
+├── ffmpeg
+├── ffprobe
+├── ffplay
+└── portable_config/
+    ├── mpv.conf
+    ├── input.conf            (disables mouse double-click fullscreen)
+    ├── script-opts/
+    │   └── trimmer.conf    (optional)
+    └── scripts/
+        └── trimmer.lua`,
+    portableSteps: [
+      'Extract static ffmpeg, ffprobe, and ffplay binaries into mpv-portable/ beside mpv (or into portable_config/../bin/).',
+      'Mark binaries executable (chmod +x) so mpv can spawn ffprobe keyframes and ffmpeg exports.',
+      'Run ./mpv video.mp4 (or mpv --config-dir=./portable_config video.mp4); trimmer.lua auto-detects nearby binaries.',
+    ],
+    platformTipTitle: '02. Linux Portable Launch & Hardware Acceleration Tip',
+    platformTipBody:
+      'On Linux portable setups using system mpv instead of a standalone mpv binary, pass --config-dir=./portable_config so mpv loads portable_config/ and trimmer.lua resolves binaries beside it.',
+    platformCommand: {
+      label: 'Make portable binaries executable & run portable config',
+      command: 'chmod +x ffmpeg ffprobe ffplay && mpv --config-dir=./portable_config video.mp4',
+    },
+  },
+};
 
-const PORTABLE_MPV_CONF = `# Place at mpv-portable/portable_config/mpv.conf
+const PORTABLE_MPV_CONF = `# Place in <mpv-config-dir>/mpv.conf
 keep-open=yes
 osc=yes
 osd-font-size=32`;
@@ -198,6 +337,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
   };
 
   const activeDownloads = PLATFORM_DOWNLOADS[platform];
+  const activeGuide = PLATFORM_GUIDES[platform];
 
   const copyText = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
@@ -205,17 +345,29 @@ export function InstallGuide({ config }: InstallGuideProps) {
     setTimeout(() => setCopiedId(null), 1800);
   };
 
-  const downloadBat = () => {
-    const blob = new Blob([WINDOWS_REGISTER_BAT.replace(/\n/g, '\r\n') + '\r\n'], {
+  const downloadTextFile = (filename: string, content: string, useCrlf = false) => {
+    const normalized = useCrlf
+      ? content.replace(/\r?\n/g, '\r\n')
+      : content.replace(/\r\n/g, '\n');
+    const blob = new Blob([normalized.endsWith('\n') ? normalized : normalized + (useCrlf ? '\r\n' : '\n')], {
       type: 'text/plain;charset=utf-8',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'register-portable-mpv.bat';
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const downloadBat = () => downloadTextFile('register-portable-mpv.bat', WINDOWS_REGISTER_BAT, true);
+
+  const autoScriptName = platform === 'windows' ? 'setup-trimmer.ps1' : 'setup-trimmer.sh';
+  const autoScriptContent = platform === 'windows' ? rawSetupPs1 : rawSetupSh;
+  const autoScriptRunCmd =
+    platform === 'windows'
+      ? 'powershell -ExecutionPolicy Bypass -File .\\setup-trimmer.ps1'
+      : 'chmod +x setup-trimmer.sh && ./setup-trimmer.sh';
 
   const hotkeys = [
     { key: config.toggleKey, scope: 'Global', action: 'Toggle visual trimmer OSD on or off' },
@@ -356,41 +508,61 @@ export function InstallGuide({ config }: InstallGuideProps) {
 
       <div className="lg:col-span-6 space-y-6">
         <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
+              {activeGuide.normalTitle}
+            </h2>
+            <code className="rounded bg-[var(--studio-bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--studio-accent)] border border-[var(--studio-border)]">
+              {activeGuide.normalPath}
+            </code>
+          </div>
+          <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
+            {activeGuide.normalSummary}
+          </p>
+          <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-xs leading-6 text-[var(--studio-text)]">
+            {activeGuide.normalTree}
+          </pre>
+          <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed text-[var(--studio-subtle)]">
+            {activeGuide.normalSteps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+        </section>
+
+        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
           <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-            01. Portable Folder Layout (No System PATH Required)
+            {activeGuide.portableTitle}
           </h2>
           <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
-            Create a folder named{' '}
-            <code className="font-mono text-[var(--studio-text)]">portable_config</code>{' '}
-            directly next to{' '}
-            <code className="font-mono text-[var(--studio-text)]">mpv.exe</code>.{' '}
-            <code className="font-mono text-[var(--studio-text)]">trimmer.lua</code>{' '}
-            automatically detects{' '}
-            <code className="font-mono text-[var(--studio-text)]">ffmpeg.exe</code>,{' '}
-            <code className="font-mono text-[var(--studio-text)]">ffprobe.exe</code>, and{' '}
-            <code className="font-mono text-[var(--studio-text)]">ffplay.exe</code> in the same
-            directory as <code className="font-mono text-[var(--studio-text)]">mpv.exe</code> via{' '}
-            <code className="font-mono text-[var(--studio-text)]">~~exe_dir/</code> and parent
-            config paths.
+            {activeGuide.portableSummary}
           </p>
-
           <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-xs leading-6 text-[var(--studio-text)]">
-            {PORTABLE_TREE}
+            {activeGuide.portableTree}
           </pre>
+          <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed text-[var(--studio-subtle)]">
+            {activeGuide.portableSteps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
         </section>
 
         <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-              02. Double-Click Video Files in Windows Explorer
-            </h2>
+            <div>
+              <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
+                Automated Configuration Script ({autoScriptName})
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                Automatically backs up existing configs and installs Normal, Portable, or Flatpak setups
+              </p>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => copyText('bat', WINDOWS_REGISTER_BAT)}
+                onClick={() => copyText('autoscript', autoScriptContent)}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
               >
-                {copiedId === 'bat' ? (
+                {copiedId === 'autoscript' ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
                     Copied
@@ -398,40 +570,136 @@ export function InstallGuide({ config }: InstallGuideProps) {
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
-                    Copy .bat
+                    Copy
                   </>
                 )}
               </button>
               <button
                 type="button"
-                onClick={downloadBat}
+                onClick={() =>
+                  downloadTextFile(autoScriptName, autoScriptContent, platform === 'windows')
+                }
                 className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-2.5 py-1 text-xs font-semibold text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5" />
-                Download .bat
+                Download {autoScriptName}
               </button>
             </div>
           </div>
 
+          <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-[var(--studio-muted)]">
+                Run inside the extracted release folder or repository
+              </div>
+              <code className="block truncate font-mono text-xs text-[var(--studio-text)]">
+                {autoScriptRunCmd}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyText('autoscript-cmd', autoScriptRunCmd)}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)]"
+            >
+              {copiedId === 'autoscript-cmd' ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                  Copy
+                </>
+              )}
+            </button>
+          </div>
+
+          <pre className="max-h-64 overflow-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-[11px] leading-5 text-[var(--studio-subtle)]">
+            {autoScriptContent}
+          </pre>
+        </section>
+
+        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
+              {activeGuide.platformTipTitle}
+            </h2>
+            {platform === 'windows' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => copyText('bat', WINDOWS_REGISTER_BAT)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
+                >
+                  {copiedId === 'bat' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                      Copy .bat
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={downloadBat}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-2.5 py-1 text-xs font-semibold text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download .bat
+                </button>
+              </div>
+            )}
+          </div>
+
           <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
-            When you double-click a video anywhere on your PC, Windows launches{' '}
-            <code className="font-mono text-[var(--studio-text)]">mpv.exe</code> with a different
-            working directory.{' '}
-            <code className="font-mono text-[var(--studio-text)]">trimmer.lua</code> resolves
-            absolute media paths automatically and saves trimmed outputs right next to the video
-            you double-clicked (or into{' '}
-            <code className="font-mono text-[var(--studio-text)]">~~exe_dir/exports</code> if
-            configured).
+            {activeGuide.platformTipBody}
           </p>
 
-          <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-[11.5px] leading-5 text-[var(--studio-subtle)]">
-            {WINDOWS_REGISTER_BAT}
-          </pre>
+          {platform === 'windows' && (
+            <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-[11.5px] leading-5 text-[var(--studio-subtle)]">
+              {WINDOWS_REGISTER_BAT}
+            </pre>
+          )}
+
+          {activeGuide.platformCommand && (
+            <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium text-[var(--studio-muted)]">
+                  {activeGuide.platformCommand.label}
+                </div>
+                <code className="block truncate font-mono text-xs text-[var(--studio-text)]">
+                  {activeGuide.platformCommand.command}
+                </code>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText('platform-cmd', activeGuide.platformCommand!.command)}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)]"
+              >
+                {copiedId === 'platform-cmd' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                    Copy
+                  </>
+                )}
+              </button>
+            </div>
+          )}
 
           <div className="space-y-2 pt-1">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[var(--studio-text)]">
-                Recommended portable_config/mpv.conf (keeps window open at clip end)
+                Recommended mpv.conf (keeps window open at clip end)
               </span>
               <button
                 type="button"

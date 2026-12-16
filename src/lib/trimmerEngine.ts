@@ -341,7 +341,7 @@ export interface TrimmerConfig {
 }
 
 export const DEFAULT_CONFIG: TrimmerConfig = {
-  toggleKey: 't',
+  toggleKey: 'Ctrl+t',
   splitKey: 's',
   setStartKey: '[',
   setEndKey: ']',

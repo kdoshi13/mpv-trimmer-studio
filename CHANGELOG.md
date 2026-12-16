@@ -2,7 +2,7 @@
 
 ## v1.0.0
 
-- **Multi-Section Visual Timeline**: Toggle OSD editor with `t`, split at playhead (`s`), drag linked boundaries, exclude/restore sections (`DEL`), and snap to `ffprobe` keyframes (`k`).
+- **Multi-Section Visual Timeline**: Toggle OSD editor with `Ctrl+t`, split at playhead (`s`), drag linked boundaries, exclude/restore sections (`DEL`), and snap to `ffprobe` keyframes (`k`).
 - **Per-Section Speed & Live Preview**: Set speed presets (`0.5x`–`4.0x` or `+/-` step) per section with live `mpv` playback speed sync and cut-skipping.
 - **Portable Binary Auto-Resolution & Double-Click Paths**: Automatically detects `ffmpeg`, `ffprobe`, and `ffplay` beside `mpv` via `~~exe_dir/` and handles Windows Explorer double-clicked file paths cleanly.
 - **Responsive Small-Window Scaling**: 3-tier adaptive OSD geometry (compact, standard, and roomy) plus configurable `ui_scale` so controls stay readable even in narrow windows.

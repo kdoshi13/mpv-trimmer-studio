@@ -3,7 +3,7 @@
 
   Features:
   - Normalized 1280x720 OSD UI built purely with mp.assdraw & mp.create_osd_overlay
-  - Non-intrusive forced keybinds active only while editor is toggled open (default: `t`)
+  - Non-intrusive forced keybinds active only while editor is toggled open (default: `Ctrl+t`)
   - Multi-section timeline: split at playhead (`s`), draggable boundaries, exclude/drop (`DEL`)
   - Async ffprobe keyframe extraction, timeline tick marks, snap-to-keyframe & hover tooltip
   - Per-section speed controls with real-time mpv speed sync & optional cut skipping during preview
@@ -40,7 +40,7 @@ local msg     = require("mp.msg")
 --------------------------------------------------------------------------------
 local opts = {
     -- Keybindings
-    toggle_key        = "t",
+    toggle_key        = "Ctrl+t",
     split_key         = "s",
     set_start_key     = "[",
     set_end_key       = "]",
@@ -1338,23 +1338,57 @@ local function set_active_boundary(edge)
     if edge == "start" then
         local prev = state.sections[idx - 1]
         local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.02
-        local lo = same_prev and (prev.start_time + min_d) or 0
-        local hi = sec.end_time - min_d
-        local clamped = clamp(t, lo, hi)
-        if same_prev then
+        if same_prev and prev.excluded then
+            local clamped = clamp(t, prev.start_time, sec.end_time - min_d)
+            if clamped <= prev.start_time + min_d then
+                sec.start_time = prev.start_time
+                table.remove(state.sections, idx - 1)
+                state.active_section = math.max(1, idx - 1)
+            else
+                prev.end_time = clamped
+                sec.start_time = clamped
+            end
+        elseif (not sec.excluded) and t > sec.start_time + min_d then
+            local clamped = clamp(t, sec.start_time + min_d, sec.end_time - min_d)
+            if clamped > sec.start_time + min_d and (sec.end_time - clamped) >= min_d then
+                local cut_sec = make_section(sec.start_time, clamped, sec.speed, true, sec.src_idx)
+                sec.start_time = clamped
+                table.insert(state.sections, idx, cut_sec)
+                state.active_section = idx + 1
+            end
+        elseif same_prev then
+            local clamped = clamp(t, prev.start_time + min_d, sec.end_time - min_d)
             prev.end_time = clamped
+            sec.start_time = clamped
+        else
+            sec.start_time = clamp(t, 0, sec.end_time - min_d)
         end
-        sec.start_time = clamped
     elseif edge == "end" then
         local nxt = state.sections[idx + 1]
         local same_nxt = nxt and (nxt.src_idx or 1) == (sec.src_idx or 1) and math.abs(nxt.start_time - sec.end_time) < 0.02
-        local lo = sec.start_time + min_d
-        local hi = same_nxt and (nxt.end_time - min_d) or max_dur
-        local clamped = clamp(t, lo, hi)
-        if same_nxt then
+        if same_nxt and nxt.excluded then
+            local clamped = clamp(t, sec.start_time + min_d, nxt.end_time)
+            if clamped >= nxt.end_time - min_d then
+                sec.end_time = nxt.end_time
+                table.remove(state.sections, idx + 1)
+            else
+                nxt.start_time = clamped
+                sec.end_time = clamped
+            end
+        elseif (not sec.excluded) and t < sec.end_time - min_d then
+            local clamped = clamp(t, sec.start_time + min_d, sec.end_time - min_d)
+            if clamped < sec.end_time - min_d and (clamped - sec.start_time) >= min_d then
+                local cut_sec = make_section(clamped, sec.end_time, sec.speed, true, sec.src_idx)
+                sec.end_time = clamped
+                table.insert(state.sections, idx + 1, cut_sec)
+            end
+        elseif same_nxt then
+            local clamped = clamp(t, sec.start_time + min_d, nxt.end_time - min_d)
             nxt.start_time = clamped
+            sec.end_time = clamped
+        else
+            sec.end_time = clamp(t, sec.start_time + min_d, max_dur)
         end
-        sec.end_time = clamped
     end
 
     sync_ab_loop()
@@ -2692,6 +2726,10 @@ local function render_ui()
     local disp_dur = (total_tl_dur > 0) and total_tl_dur or math.max(0, state.duration or 0)
     local multi_clips = (#state.sources > 1)
     local cur_src_idx = state.current_src_idx or 1
+    local info_y  = L.row_info_y + L.info_h / 2
+    local info_fs = tier == "full" and 14 or (tier == "compact" and 13 or 11)
+    local export_mode_full  = (#kept == 0) and "No Kept Sections" or (fast_copy and "Lossless Copy" or "Filtergraph")
+    local export_mode_short = (#kept == 0) and "None" or (fast_copy and "Copy" or "Filter")
 
     if sec then
         local orig_dur   = math.max(0, sec.end_time - sec.start_time)
@@ -3096,8 +3134,8 @@ local function render_ui()
         })
         table.insert(row_speed, {
             id       = "close",
-            label    = full and "Close (t)" or "Close",
-            weight   = full and 1.2 or 1.0,
+            label    = full and ("Close (" .. opts.toggle_key .. ")") or "Close",
+            weight   = full and 1.35 or 1.0,
             on_click = function() mp.commandv("script-binding", "trimmer-toggle") end,
         })
         layout_button_row(ass, row_speed, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
@@ -3202,12 +3240,12 @@ local function find_handle_hit(mx, my)
         if dist_s <= hit_w and dist_s <= dist_e then
             local prev = state.sections[i - 1]
             local linked = (prev and (prev.src_idx or 1) == (s.src_idx or 1) and math.abs(prev.end_time - s.start_time) < 0.02) and (i - 1) or nil
-            return { kind = "start", sec_idx = i, linked_idx = linked, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
+            return { kind = "start", sec_idx = i, linked_idx = linked, orig_start = s.start_time, orig_end = s.end_time, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
         end
         if dist_e <= hit_w then
             local nxt = state.sections[i + 1]
             local linked = (nxt and (nxt.src_idx or 1) == (s.src_idx or 1) and math.abs(nxt.start_time - s.end_time) < 0.02) and (i + 1) or nil
-            return { kind = "end", sec_idx = i, linked_idx = linked, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
+            return { kind = "end", sec_idx = i, linked_idx = linked, orig_start = s.start_time, orig_end = s.end_time, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
         end
     end
     return nil
@@ -3327,7 +3365,8 @@ local function apply_drag(mx)
         local sec_src = get_section_source(sec)
         local tl_t = x_to_time(mx, total_tl_dur)
         local slot_start = drag.slot_start or 0
-        local raw_src_t = sec.start_time + (tl_t - slot_start)
+        local orig_start = drag.orig_start or sec.start_time
+        local raw_src_t = orig_start + (tl_t - slot_start)
         local t = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
         local prev = state.sections[drag.sec_idx - 1]
         local lo = 0
@@ -3336,9 +3375,21 @@ local function apply_drag(mx)
         end
         local hi = sec.end_time - min_d
         local clamped = clamp(t, lo, hi)
-        sec.start_time = clamped
-        if drag.linked_idx and prev then
-            prev.end_time = clamped
+        if (not drag.linked_idx) and (not sec.excluded) and clamped > orig_start + min_d then
+            local cut_sec = make_section(orig_start, clamped, sec.speed, true, sec.src_idx)
+            sec.start_time = clamped
+            table.insert(state.sections, drag.sec_idx, cut_sec)
+            local delta = clamped - orig_start
+            drag.linked_idx = drag.sec_idx
+            drag.sec_idx = drag.sec_idx + 1
+            state.active_section = drag.sec_idx
+            drag.orig_start = clamped
+            drag.slot_start = slot_start + delta
+        else
+            sec.start_time = clamped
+            if drag.linked_idx and prev then
+                prev.end_time = clamped
+            end
         end
         scrub_seek_to(clamped, false, sec.src_idx or 1)
         sync_ab_loop()
@@ -3348,8 +3399,9 @@ local function apply_drag(mx)
         local sec_src = get_section_source(sec)
         local max_dur = (sec_src and sec_src.duration > 0) and sec_src.duration or state.duration
         local tl_t = x_to_time(mx, total_tl_dur)
-        local slot_start = drag.slot_start or 0
-        local raw_src_t = sec.start_time + (tl_t - slot_start)
+        local slot_end = drag.slot_end or total_tl_dur
+        local orig_end = drag.orig_end or sec.end_time
+        local raw_src_t = orig_end + (tl_t - slot_end)
         local t = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
         local nxt = state.sections[drag.sec_idx + 1]
         local lo = sec.start_time + min_d
@@ -3358,9 +3410,19 @@ local function apply_drag(mx)
             hi = nxt.end_time - min_d
         end
         local clamped = clamp(t, lo, hi)
-        sec.end_time = clamped
-        if drag.linked_idx and nxt then
-            nxt.start_time = clamped
+        if (not drag.linked_idx) and (not sec.excluded) and clamped < orig_end - min_d then
+            local cut_sec = make_section(clamped, orig_end, sec.speed, true, sec.src_idx)
+            sec.end_time = clamped
+            table.insert(state.sections, drag.sec_idx + 1, cut_sec)
+            local delta = clamped - orig_end
+            drag.linked_idx = drag.sec_idx + 1
+            drag.orig_end = clamped
+            drag.slot_end = slot_end + delta
+        else
+            sec.end_time = clamped
+            if drag.linked_idx and nxt then
+                nxt.start_time = clamped
+            end
         end
         scrub_seek_to(clamped, false, sec.src_idx or 1)
         sync_ab_loop()
@@ -3802,8 +3864,10 @@ end)
 
 -- Optionally suppress mpv's built-in left mouse double-click fullscreen (press 'f' instead)
 if opts.disable_dblclick_fullscreen then
-    mp.add_key_binding("MBTN_LEFT_DBL", "trimmer-no-dblclick-fullscreen", function() end)
+    mp.add_forced_key_binding("MBTN_LEFT_DBL", "trimmer-no-dblclick-fullscreen", function() end)
 end
 
--- Register single entry toggle keybind
-mp.add_key_binding(opts.toggle_key, "trimmer-toggle", toggle_editor)
+-- Register single entry toggle keybind (forced so mpv defaults never shadow it)
+if opts.toggle_key and opts.toggle_key ~= "" then
+    mp.add_forced_key_binding(opts.toggle_key, "trimmer-toggle", toggle_editor)
+end
