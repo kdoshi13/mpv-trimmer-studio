@@ -13,6 +13,275 @@ export interface AudioTrack {
   title: string;
 }
 
+export type ThemeId = 'amber' | 'cyan' | 'emerald' | 'violet' | 'crimson' | 'light';
+
+export interface ThemePalette {
+  id: ThemeId;
+  label: string;
+  short: string;
+  isLight: boolean;
+  // Web Studio workbench palette
+  webBg: string;
+  webStageBg: string;
+  webSurface: string;
+  webSurfaceAlt: string;
+  webBorder: string;
+  webText: string;
+  webTextStrong: string;
+  webTextMuted: string;
+  webSubtle: string;
+  // OSD Simulator & Lua palette (standard #RRGGBB for web/SVG)
+  osdPanelBg: string;
+  osdPanelAlpha: string;
+  osdPanelBorder: string;
+  osdTrackBg: string;
+  osdText: string;
+  osdTextMuted: string;
+  osdAccent: string;
+  osdAccentHover: string;
+  osdActiveText: string;
+  osdSegNormal: string;
+  osdSegFast: string;
+  osdSegSlow: string;
+  osdSegExcluded: string;
+  osdActiveBorder: string;
+  osdPlayhead: string;
+  osdKeyframe: string;
+  osdBtnBg: string;
+  osdBtnHover: string;
+  osdDanger: string;
+  osdDangerHover: string;
+  osdSuccess: string;
+}
+
+export const THEME_ORDER: ThemeId[] = [
+  'amber',
+  'cyan',
+  'emerald',
+  'violet',
+  'crimson',
+  'light',
+];
+
+export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
+  amber: {
+    id: 'amber',
+    label: 'Studio Amber',
+    short: 'Amb',
+    isLight: false,
+    webBg: '#0B0E14',
+    webStageBg: '#07090D',
+    webSurface: '#131822',
+    webSurfaceAlt: '#1B2230',
+    webBorder: '#232B38',
+    webText: '#F1F5F9',
+    webTextStrong: '#F8FAFC',
+    webTextMuted: '#94A3B8',
+    webSubtle: '#CBD5E1',
+    osdPanelBg: '#0E1318',
+    osdPanelAlpha: '18',
+    osdPanelBorder: '#28313A',
+    osdTrackBg: '#151B22',
+    osdText: '#F0F3F5',
+    osdTextMuted: '#949EA8',
+    osdAccent: '#E59A3C',
+    osdAccentHover: '#F2AE54',
+    osdActiveText: '#0B0E12',
+    osdSegNormal: '#3E5B7A',
+    osdSegFast: '#E07B2B',
+    osdSegSlow: '#2A8D9E',
+    osdSegExcluded: '#22252A',
+    osdActiveBorder: '#FFFFFF',
+    osdPlayhead: '#EF4444',
+    osdKeyframe: '#F0C64E',
+    osdBtnBg: '#1D242B',
+    osdBtnHover: '#2B343D',
+    osdDanger: '#D64248',
+    osdDangerHover: '#E6545A',
+    osdSuccess: '#16A34A',
+  },
+  cyan: {
+    id: 'cyan',
+    label: 'Arctic Cyan',
+    short: 'Cyn',
+    isLight: false,
+    webBg: '#070C12',
+    webStageBg: '#05080D',
+    webSurface: '#0E1722',
+    webSurfaceAlt: '#162333',
+    webBorder: '#1E2D3D',
+    webText: '#F1F5F9',
+    webTextStrong: '#F8FAFC',
+    webTextMuted: '#8BA3B8',
+    webSubtle: '#CBD5E1',
+    osdPanelBg: '#0B1118',
+    osdPanelAlpha: '16',
+    osdPanelBorder: '#1E2D3D',
+    osdTrackBg: '#111B27',
+    osdText: '#F1F5F9',
+    osdTextMuted: '#8BA3B8',
+    osdAccent: '#38BDF8',
+    osdAccentHover: '#67D0FC',
+    osdActiveText: '#081018',
+    osdSegNormal: '#2B5B7A',
+    osdSegFast: '#F59E0B',
+    osdSegSlow: '#14B8A6',
+    osdSegExcluded: '#1C2530',
+    osdActiveBorder: '#FFFFFF',
+    osdPlayhead: '#EF4444',
+    osdKeyframe: '#FDE047',
+    osdBtnBg: '#162230',
+    osdBtnHover: '#223449',
+    osdDanger: '#D64248',
+    osdDangerHover: '#E6545A',
+    osdSuccess: '#16A34A',
+  },
+  emerald: {
+    id: 'emerald',
+    label: 'Emerald Cut',
+    short: 'Emr',
+    isLight: false,
+    webBg: '#070F0B',
+    webStageBg: '#040906',
+    webSurface: '#0E1B15',
+    webSurfaceAlt: '#15281F',
+    webBorder: '#1F352B',
+    webText: '#ECFDF5',
+    webTextStrong: '#FFFFFF',
+    webTextMuted: '#86A898',
+    webSubtle: '#A7F3D0',
+    osdPanelBg: '#0B1410',
+    osdPanelAlpha: '16',
+    osdPanelBorder: '#1F352B',
+    osdTrackBg: '#111F19',
+    osdText: '#ECFDF5',
+    osdTextMuted: '#86A898',
+    osdAccent: '#22C55E',
+    osdAccentHover: '#4ADE80',
+    osdActiveText: '#05140B',
+    osdSegNormal: '#2D5F4E',
+    osdSegFast: '#EAB308',
+    osdSegSlow: '#0EA5E9',
+    osdSegExcluded: '#1B2621',
+    osdActiveBorder: '#FFFFFF',
+    osdPlayhead: '#EF4444',
+    osdKeyframe: '#FACC15',
+    osdBtnBg: '#16261F',
+    osdBtnHover: '#233A30',
+    osdDanger: '#D64248',
+    osdDangerHover: '#E6545A',
+    osdSuccess: '#16A34A',
+  },
+  violet: {
+    id: 'violet',
+    label: 'Ultraviolet',
+    short: 'Vio',
+    isLight: false,
+    webBg: '#0B0912',
+    webStageBg: '#07050B',
+    webSurface: '#141022',
+    webSurfaceAlt: '#1E1833',
+    webBorder: '#2E2542',
+    webText: '#F5F3FF',
+    webTextStrong: '#FFFFFF',
+    webTextMuted: '#A399BA',
+    webSubtle: '#DDD6FE',
+    osdPanelBg: '#110E1A',
+    osdPanelAlpha: '16',
+    osdPanelBorder: '#2E2542',
+    osdTrackBg: '#191426',
+    osdText: '#F5F3FF',
+    osdTextMuted: '#A399BA',
+    osdAccent: '#A855F7',
+    osdAccentHover: '#C084FC',
+    osdActiveText: '#0E0918',
+    osdSegNormal: '#4C3B78',
+    osdSegFast: '#EC4899',
+    osdSegSlow: '#2DD4BF',
+    osdSegExcluded: '#221D30',
+    osdActiveBorder: '#FFFFFF',
+    osdPlayhead: '#FB7185',
+    osdKeyframe: '#FDE047',
+    osdBtnBg: '#211B33',
+    osdBtnHover: '#31284B',
+    osdDanger: '#D64248',
+    osdDangerHover: '#E6545A',
+    osdSuccess: '#16A34A',
+  },
+  crimson: {
+    id: 'crimson',
+    label: 'Cinema Rose',
+    short: 'Crm',
+    isLight: false,
+    webBg: '#0E090B',
+    webStageBg: '#080506',
+    webSurface: '#181014',
+    webSurfaceAlt: '#24171D',
+    webBorder: '#38222B',
+    webText: '#FFF1F2',
+    webTextStrong: '#FFFFFF',
+    webTextMuted: '#B296A0',
+    webSubtle: '#FECDD3',
+    osdPanelBg: '#140D10',
+    osdPanelAlpha: '16',
+    osdPanelBorder: '#38222B',
+    osdTrackBg: '#1D1317',
+    osdText: '#FFF1F2',
+    osdTextMuted: '#B296A0',
+    osdAccent: '#F43F5E',
+    osdAccentHover: '#FB7185',
+    osdActiveText: '#FFFFFF',
+    osdSegNormal: '#4B5563',
+    osdSegFast: '#F59E0B',
+    osdSegSlow: '#38BDF8',
+    osdSegExcluded: '#261B1F',
+    osdActiveBorder: '#FFFFFF',
+    osdPlayhead: '#FACC15',
+    osdKeyframe: '#38BDF8',
+    osdBtnBg: '#24171D',
+    osdBtnHover: '#36222B',
+    osdDanger: '#B91C1C',
+    osdDangerHover: '#DC2626',
+    osdSuccess: '#16A34A',
+  },
+  light: {
+    id: 'light',
+    label: 'Daylight Paper',
+    short: 'Lgt',
+    isLight: true,
+    webBg: '#F1F5F9',
+    webStageBg: '#E2E8F0',
+    webSurface: '#FFFFFF',
+    webSurfaceAlt: '#E2E8F0',
+    webBorder: '#CBD5E1',
+    webText: '#0F172A',
+    webTextStrong: '#020617',
+    webTextMuted: '#475569',
+    webSubtle: '#334155',
+    osdPanelBg: '#F1F5F9',
+    osdPanelAlpha: '0E',
+    osdPanelBorder: '#CBD5E1',
+    osdTrackBg: '#E2E8F0',
+    osdText: '#0F172A',
+    osdTextMuted: '#475569',
+    osdAccent: '#2563EB',
+    osdAccentHover: '#3B82F6',
+    osdActiveText: '#FFFFFF',
+    osdSegNormal: '#93C5FD',
+    osdSegFast: '#FB923C',
+    osdSegSlow: '#5EEAD4',
+    osdSegExcluded: '#CBD5E1',
+    osdActiveBorder: '#0F172A',
+    osdPlayhead: '#DC2626',
+    osdKeyframe: '#D97706',
+    osdBtnBg: '#FFFFFF',
+    osdBtnHover: '#E2E8F0',
+    osdDanger: '#DC2626',
+    osdDangerHover: '#EF4444',
+    osdSuccess: '#16A34A',
+  },
+};
+
 export interface TrimmerConfig {
   toggleKey: string;
   splitKey: string;
@@ -20,6 +289,9 @@ export interface TrimmerConfig {
   setEndKey: string;
   deleteKey: string;
   previewExportKey: string;
+  helpKey: string;
+  themeKey: string;
+  theme: ThemeId;
   speedStep: number;
   speedPresets: string;
   snapToKeyframes: boolean;
@@ -47,6 +319,9 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   setEndKey: ']',
   deleteKey: 'DEL',
   previewExportKey: 'p',
+  helpKey: 'h',
+  themeKey: 'c',
+  theme: 'amber',
   speedStep: 0.25,
   speedPresets: '0.5,1.0,1.5,2.0,4.0',
   snapToKeyframes: true,
@@ -339,6 +614,9 @@ export function generateConfFile(cfg: TrimmerConfig): string {
     `set_end_key=${cfg.setEndKey}`,
     `delete_key=${cfg.deleteKey}`,
     `preview_export_key=${cfg.previewExportKey}`,
+    `help_key=${cfg.helpKey}`,
+    `theme_key=${cfg.themeKey}`,
+    `theme=${cfg.theme}`,
     `speed_step=${cfg.speedStep}`,
     `speed_presets=${cfg.speedPresets}`,
     `snap_to_keyframes=${cfg.snapToKeyframes ? 'yes' : 'no'}`,
@@ -372,6 +650,9 @@ export function applyConfigToLua(baseLua: string, cfg: TrimmerConfig): string {
       /preview_export_key\s*=\s*"[^"]*"/,
       `preview_export_key = "${esc(cfg.previewExportKey)}"`,
     ],
+    [/help_key\s*=\s*"[^"]*"/, `help_key          = "${esc(cfg.helpKey)}"`],
+    [/theme_key\s*=\s*"[^"]*"/, `theme_key         = "${esc(cfg.themeKey)}"`],
+    [/theme\s*=\s*"[^"]*"/, `theme              = "${esc(cfg.theme)}"`],
     [/speed_step\s*=\s*[\d.]+/, `speed_step        = ${cfg.speedStep}`],
     [/speed_presets\s*=\s*"[^"]*"/, `speed_presets     = "${esc(cfg.speedPresets)}"`],
     [

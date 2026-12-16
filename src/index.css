@@ -6,11 +6,21 @@
 }
 
 @layer base {
+  :root {
+    --studio-bg: #0b0e14;
+    --studio-surface: #131822;
+    --studio-surface-2: #1b2230;
+    --studio-border: #232b38;
+    --studio-text: #f1f5f9;
+    --studio-muted: #94a3b8;
+    --studio-accent: #e59a3c;
+  }
+
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #0b0e14;
-    color: #f1f5f9;
+    background-color: var(--studio-bg);
+    color: var(--studio-text);
   }
 
   .tabular-nums {
@@ -25,14 +35,14 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0e14;
+  background: var(--studio-bg);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232b38;
+  background: var(--studio-border);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: var(--studio-muted);
 }

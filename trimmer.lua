@@ -11,6 +11,7 @@
   - Smart async FFmpeg export engine: auto-selects Lossless Copy (-c copy) vs. full
     -filter_complex pipeline (trim/setpts + atrim/asetpts + chained atempo + concat)
   - Audio track cycler (aid), mute (-an) toggle, and persistent OSD export status badge
+  - Built-in responsive in-OSD Help & Reference page (`h`, `?`, or `F1`)
 
   Portable Installation (recommended):
     Place mpv.exe, ffmpeg.exe, ffprobe.exe, and ffplay.exe in the same folder:
@@ -55,6 +56,8 @@ local opts = {
     audio_cycle_key   = "a",
     export_key        = "ENTER",
     preview_export_key = "p",
+    help_key          = "h",
+    theme_key         = "c",
 
     -- Speed controls
     speed_step        = 0.25,
@@ -67,6 +70,7 @@ local opts = {
     snap_threshold_sec       = 0.75,
     skip_excluded_in_preview = true,
     min_section_duration     = 0.05,
+    wheel_seek_step          = 1.0,     -- Seconds per mouse-wheel tick when editor is open
     auto_resolve_portable_bins = true,  -- Auto-find ffmpeg/ffprobe/ffplay next to mpv
     preview_after_export     = false,   -- Auto-open exported file in ffplay on success
 
@@ -85,7 +89,8 @@ local opts = {
     audio_encoder     = "aac",
     audio_bitrate     = "192k",
 
-    -- Visual theme (ASS BGR hex: BBGGRR)
+    -- Visual theme (presets: amber | cyan | emerald | violet | crimson | light, or custom ASS BGR hex: BBGGRR)
+    theme              = "amber",
     ui_scale           = 1.0,           -- Overall UI scale multiplier (0.5 - 2.5)
     font_name          = "sans-serif",
     panel_bg           = "18130E",      -- Deep slate
@@ -95,6 +100,8 @@ local opts = {
     text_color         = "F5F3F0",
     text_muted         = "A89E94",
     accent_color       = "3C9AE5",      -- Warm amber (#E59A3C in BGR)
+    accent_hover       = "54AEF2",
+    active_text_color  = "120E0B",
     seg_normal_color   = "7A5B3E",      -- Slate blue (#3E5B7A) for 1.0x
     seg_fast_color     = "2B7BE0",      -- Warm orange (#E07B2B) for > 1.0x
     seg_slow_color     = "9E8D2A",      -- Cool teal (#2A8D9E) for < 1.0x
@@ -106,10 +113,104 @@ local opts = {
     btn_hover          = "3D342B",
     btn_active         = "3C9AE5",
     btn_danger         = "4842D6",      -- Crimson (#D64248)
+    danger_hover       = "5A54E6",
     btn_success        = "4AA316",      -- Emerald (#16A34A)
 }
 
+local THEME_COLOR_KEYS = {
+    "panel_bg", "panel_alpha", "panel_border", "track_bg",
+    "text_color", "text_muted", "accent_color", "accent_hover", "active_text_color",
+    "seg_normal_color", "seg_fast_color", "seg_slow_color", "seg_excluded_color",
+    "seg_active_border", "playhead_color", "keyframe_color",
+    "btn_bg", "btn_hover", "btn_active", "btn_danger", "danger_hover", "btn_success",
+}
+
+local DEFAULT_THEME_VALS = {}
+for _, k in ipairs(THEME_COLOR_KEYS) do
+    DEFAULT_THEME_VALS[k] = opts[k]
+end
+
 options.read_options(opts, "trimmer")
+
+local THEME_ORDER = { "amber", "cyan", "emerald", "violet", "crimson", "light" }
+
+local THEMES = {
+    amber = {
+        label = "Studio Amber", short = "Amb",
+        panel_bg = "18130E", panel_alpha = "18", panel_border = "3A3128", track_bg = "221B15",
+        text_color = "F5F3F0", text_muted = "A89E94",
+        accent_color = "3C9AE5", accent_hover = "54AEF2", active_text_color = "120E0B",
+        seg_normal_color = "7A5B3E", seg_fast_color = "2B7BE0", seg_slow_color = "9E8D2A", seg_excluded_color = "2A2522",
+        seg_active_border = "FFFFFF", playhead_color = "4444EF", keyframe_color = "4EC6F0",
+        btn_bg = "2B241D", btn_hover = "3D342B", btn_active = "3C9AE5",
+        btn_danger = "4842D6", danger_hover = "5A54E6", btn_success = "4AA316",
+    },
+    cyan = {
+        label = "Arctic Cyan", short = "Cyn",
+        panel_bg = "18110B", panel_alpha = "16", panel_border = "3D2D1E", track_bg = "271B11",
+        text_color = "F9F5F1", text_muted = "B8A38B",
+        accent_color = "F8BD38", accent_hover = "FCD067", active_text_color = "181008",
+        seg_normal_color = "7A5B2B", seg_fast_color = "0B9EF5", seg_slow_color = "A6B814", seg_excluded_color = "30251C",
+        seg_active_border = "FFFFFF", playhead_color = "4444EF", keyframe_color = "47E0FD",
+        btn_bg = "302216", btn_hover = "493422", btn_active = "F8BD38",
+        btn_danger = "4842D6", danger_hover = "5A54E6", btn_success = "4AA316",
+    },
+    emerald = {
+        label = "Emerald Cut", short = "Emr",
+        panel_bg = "10140B", panel_alpha = "16", panel_border = "2B351F", track_bg = "191F11",
+        text_color = "F5FDEC", text_muted = "98A886",
+        accent_color = "5EC522", accent_hover = "80DE4A", active_text_color = "0B1405",
+        seg_normal_color = "4E5F2D", seg_fast_color = "08B3EA", seg_slow_color = "E9A50E", seg_excluded_color = "21261B",
+        seg_active_border = "FFFFFF", playhead_color = "4444EF", keyframe_color = "15CCFA",
+        btn_bg = "1F2616", btn_hover = "303A23", btn_active = "5EC522",
+        btn_danger = "4842D6", danger_hover = "5A54E6", btn_success = "4AA316",
+    },
+    violet = {
+        label = "Ultraviolet", short = "Vio",
+        panel_bg = "1A0E11", panel_alpha = "16", panel_border = "42252E", track_bg = "261419",
+        text_color = "FFF3F5", text_muted = "BA99A3",
+        accent_color = "F755A8", accent_hover = "FC84C0", active_text_color = "18090E",
+        seg_normal_color = "783B4C", seg_fast_color = "9948EC", seg_slow_color = "BFD42D", seg_excluded_color = "301D22",
+        seg_active_border = "FFFFFF", playhead_color = "8571FB", keyframe_color = "47E0FD",
+        btn_bg = "331B21", btn_hover = "4B2831", btn_active = "F755A8",
+        btn_danger = "4842D6", danger_hover = "5A54E6", btn_success = "4AA316",
+    },
+    crimson = {
+        label = "Cinema Rose", short = "Crm",
+        panel_bg = "100D14", panel_alpha = "16", panel_border = "2B2238", track_bg = "17131D",
+        text_color = "F2F1FF", text_muted = "A096B2",
+        accent_color = "5E3FF4", accent_hover = "8571FB", active_text_color = "FFFFFF",
+        seg_normal_color = "63554B", seg_fast_color = "0B9EF5", seg_slow_color = "F8BD38", seg_excluded_color = "1F1B26",
+        seg_active_border = "FFFFFF", playhead_color = "15CCFA", keyframe_color = "F8BD38",
+        btn_bg = "1D1724", btn_hover = "2B2236", btn_active = "5E3FF4",
+        btn_danger = "1C1CB9", danger_hover = "2626DC", btn_success = "4AA316",
+    },
+    light = {
+        label = "Daylight Paper", short = "Lgt",
+        panel_bg = "F9F5F1", panel_alpha = "0E", panel_border = "E1D5CB", track_bg = "F0E8E2",
+        text_color = "2A170F", text_muted = "695547",
+        accent_color = "EB6325", accent_hover = "F6823B", active_text_color = "FFFFFF",
+        seg_normal_color = "FDC593", seg_fast_color = "3C92FB", seg_slow_color = "D4EA5E", seg_excluded_color = "E1D5CB",
+        seg_active_border = "2A170F", playhead_color = "2626DC", keyframe_color = "0677D9",
+        btn_bg = "FFFFFF", btn_hover = "F0E8E2", btn_active = "EB6325",
+        btn_danger = "2626DC", danger_hover = "4444EF", btn_success = "4AA316",
+    },
+}
+
+local function apply_theme_preset(name, preserve_user_overrides)
+    local key = string.lower(tostring(name or "amber"))
+    local preset = THEMES[key]
+    if not preset then return false end
+    opts.theme = key
+    for _, field in ipairs(THEME_COLOR_KEYS) do
+        if not preserve_user_overrides or opts[field] == DEFAULT_THEME_VALS[field] then
+            opts[field] = preset[field]
+        end
+    end
+    return true
+end
+
+apply_theme_preset(opts.theme, true)
 
 --------------------------------------------------------------------------------
 -- 2. Constants & Responsive Layout Geometry (Normalized 1280x720 Reference)
@@ -180,10 +281,11 @@ local state = {
     snap_keyframes     = opts.snap_to_keyframes,
 
     -- Preview behavior
-    skip_excluded      = opts.skip_excluded_in_preview,
-    loop_active        = false,
-    pre_editor_speed   = 1.0,
-    last_skip_time     = 0,
+    skip_excluded       = opts.skip_excluded_in_preview,
+    loop_active         = false,
+    pre_editor_speed    = 1.0,
+    pre_window_dragging = true,
+    last_skip_time      = 0,
 
     -- Audio & Export
     audio_tracks       = {},
@@ -205,8 +307,18 @@ local state = {
     mouse_x            = -1,
     mouse_y            = -1,
     dragging           = nil,       -- nil | { kind = "scrub"|"start"|"end", sec_idx = n, linked_idx = n|nil }
+    drag_poll_timer    = nil,
+    last_drag_mx       = -1,
+    last_seek_wall     = 0,
+    pending_seek_t     = nil,
+    seek_flush_timer   = nil,
     hitboxes           = {},
     speed_presets      = {},
+
+    -- In-OSD Help Page
+    help_open          = false,
+    help_tab           = 1,         -- 1 = Shortcuts, 2 = Guide & Status (used in compact/mini modal)
+    help_bounds        = nil,
 }
 
 local forced_bindings = {}
@@ -337,9 +449,12 @@ local function resolve_portable_binary(configured, default_name)
 end
 
 local resolved_bins = {
-    ffmpeg  = opts.ffmpeg_path,
-    ffprobe = opts.ffprobe_path,
-    ffplay  = opts.ffplay_path,
+    ffmpeg         = opts.ffmpeg_path,
+    ffprobe        = opts.ffprobe_path,
+    ffplay         = opts.ffplay_path,
+    ffmpeg_local   = false,
+    ffprobe_local  = false,
+    ffplay_local   = false,
     portable_count = 0,
 }
 
@@ -348,9 +463,12 @@ local function init_portable_binaries()
     local p_path, p_local = resolve_portable_binary(opts.ffprobe_path, "ffprobe")
     local y_path, y_local = resolve_portable_binary(opts.ffplay_path, "ffplay")
 
-    resolved_bins.ffmpeg  = f_path
-    resolved_bins.ffprobe = p_path
-    resolved_bins.ffplay  = y_path
+    resolved_bins.ffmpeg         = f_path
+    resolved_bins.ffprobe        = p_path
+    resolved_bins.ffplay         = y_path
+    resolved_bins.ffmpeg_local   = f_local
+    resolved_bins.ffprobe_local  = p_local
+    resolved_bins.ffplay_local   = y_local
     resolved_bins.portable_count = (f_local and 1 or 0) + (p_local and 1 or 0) + (y_local and 1 or 0)
 
     msg.info(string.format("trimmer.lua binaries: ffmpeg=%s (%s), ffprobe=%s (%s), ffplay=%s (%s)",
@@ -1369,14 +1487,15 @@ local function draw_button(ass, id, x, y, w, h, label, cfg)
     elseif cfg.active then
         fill = cfg.active_color or opts.btn_active
         border_col = fill
-        text_col = cfg.active_text or "120E0B"
+        text_col = cfg.active_text or opts.active_text_color or "120E0B"
     elseif cfg.variant == "primary" then
-        fill = hovered and "54AEF2" or opts.accent_color
+        fill = hovered and (opts.accent_hover or "54AEF2") or opts.accent_color
         border_col = fill
-        text_col = "120E0B"
+        text_col = opts.active_text_color or "120E0B"
     elseif cfg.variant == "danger" then
-        fill = hovered and "5A54E6" or opts.btn_danger
+        fill = hovered and (opts.danger_hover or "5A54E6") or opts.btn_danger
         border_col = fill
+        text_col = "FFFFFF"
     elseif hovered then
         fill = opts.btn_hover
         border_col = opts.text_muted
@@ -1485,6 +1604,240 @@ render_status_badge = function()
 
     status_overlay.data = ass.text
     status_overlay:update()
+end
+
+--------------------------------------------------------------------------------
+-- 10B. In-OSD Responsive Help & Reference Page
+--------------------------------------------------------------------------------
+local function truncate_right(str, max_len)
+    if not str then return "" end
+    if max_len < 5 then max_len = 5 end
+    if #str <= max_len then return str end
+    return string.sub(str, 1, max_len - 3) .. "..."
+end
+
+local function close_help()
+    if not state.help_open then return end
+    state.help_open = false
+    state.help_bounds = nil
+    schedule_render()
+end
+
+local function toggle_help()
+    state.help_open = not state.help_open
+    state.dragging = nil
+    if not state.help_open then
+        state.help_bounds = nil
+    end
+    schedule_render()
+end
+
+local function set_help_tab(tab_idx)
+    state.help_tab = clamp(tab_idx, 1, 2)
+    schedule_render()
+end
+
+local function cycle_theme()
+    local cur = string.lower(tostring(opts.theme or "amber"))
+    local next_idx = 1
+    for i, name in ipairs(THEME_ORDER) do
+        if name == cur then
+            next_idx = (i % #THEME_ORDER) + 1
+            break
+        end
+    end
+    local next_name = THEME_ORDER[next_idx]
+    apply_theme_preset(next_name, false)
+    local preset = THEMES[next_name]
+    mp.osd_message("Trimmer theme: " .. (preset and preset.label or next_name), 1.4)
+    if state.export_status then
+        render_status_badge()
+    end
+    schedule_render()
+end
+
+local function draw_help_shortcuts_col(ass, x, y, w, h, show_heading)
+    local rows = {
+        { opts.toggle_key .. " / Esc",                          "Toggle editor / close help" },
+        { opts.help_key .. " / ? / F1",                         "Open or close this help page" },
+        { opts.theme_key,                                       "Cycle OSD color theme preset" },
+        { opts.split_key,                                       "Split section at playhead" },
+        { opts.set_start_key .. "  /  " .. opts.set_end_key,    "Set section In / Out to playhead" },
+        { opts.delete_key,                                      "Cut (drop) or restore section" },
+        { opts.play_pause_key,                                  "Play / Pause playback" },
+        { opts.step_back_key .. " / " .. opts.step_fwd_key,     "Step backward / forward 1 frame" },
+        { opts.prev_section_key .. " / " .. opts.next_section_key, "Select previous / next section" },
+        { opts.snap_key .. "  /  " .. opts.loop_key,            "Keyframe Snap / Loop section" },
+        { opts.mute_key .. "  /  " .. opts.audio_cycle_key,     "Mute audio / Cycle audio track" },
+        { opts.export_key .. "  /  " .. opts.preview_export_key,"Smart Export / Preview in ffplay" },
+    }
+
+    local cur_y = y
+    local avail_h = h
+    if show_heading then
+        local head_h = math.max(16, math.min(22, math.floor(h * 0.08)))
+        draw_text(ass, x, cur_y + head_h / 2, "KEYBOARD SHORTCUTS", clamp(math.floor(head_h * 0.62), 10, 12), opts.accent_color, 4, true)
+        cur_y = cur_y + head_h + 2
+        avail_h = math.max(40, h - head_h - 2)
+    end
+
+    local row_h = avail_h / #rows
+    local fs = clamp(math.floor(row_h * 0.54), 9, 13)
+    local key_fs = clamp(fs - 1, 9, 12)
+    local badge_h = math.max(12, math.min(row_h - 3, key_fs + 7))
+    local badge_w = clamp(math.floor(w * 0.31), 66, 122)
+    local badge_max_chars = math.max(7, math.floor((badge_w - 8) / (key_fs * 0.60)))
+    local desc_x = x + badge_w + 10
+    local desc_max_chars = math.max(12, math.floor((w - badge_w - 14) / (fs * 0.58)))
+
+    for i, item in ipairs(rows) do
+        local ry = cur_y + (i - 1) * row_h
+        local cy = ry + row_h / 2
+        local by = cy - badge_h / 2
+        draw_rect(ass, x, by, badge_w, badge_h, opts.btn_bg, "08", 3, opts.panel_border, 1)
+        draw_text(ass, x + badge_w / 2, cy, truncate_right(item[1], badge_max_chars), key_fs, opts.accent_color, 5, true)
+        draw_text(ass, desc_x, cy, truncate_right(item[2], desc_max_chars), fs, opts.text_color, 4, false)
+    end
+end
+
+local function draw_help_guide_col(ass, x, y, w, h)
+    local bin_f = resolved_bins.ffmpeg_local and "Portable" or "PATH"
+    local bin_p = resolved_bins.ffprobe_local and "Portable" or "PATH"
+    local bin_y = resolved_bins.ffplay_local and "Portable" or "PATH"
+    local out_desc = (opts.output_dir ~= "" and opts.output_dir) or ("Source folder (*" .. opts.output_suffix .. ")")
+    local kf_info = state.kf_probing and "Scanning..." or (#state.keyframes .. " keyframes loaded")
+
+    local entries = {
+        { heading = "MOUSE & TIMELINE" },
+        { label = "Click section",  text = "Select & drag anywhere to scrub video" },
+        { label = "Drag edge",      text = "Resize boundary (links adjacent cuts)" },
+        { label = "Playhead/Wheel", text = "Drag red cap or scroll wheel (Shift=1f)" },
+        { heading = "SMART EXPORT & PREVIEW" },
+        { label = "Lossless Copy",  text = "Single 1.0x cut exports via -c copy" },
+        { label = "Filtergraph",    text = "Speed != 1.0x or cuts use trim + atempo" },
+        { label = "Live Preview",   text = "Syncs mpv speed & skips dropped cuts" },
+        { heading = "PORTABLE TOOLS & STATUS" },
+        { label = "ffmpeg",         text = bin_f .. " · encoder: " .. opts.video_encoder },
+        { label = "ffprobe/play",   text = bin_p .. " / " .. bin_y .. " · " .. kf_info },
+        { label = "Output",         text = out_desc },
+    }
+
+    local row_h = h / #entries
+    local fs = clamp(math.floor(row_h * 0.54), 9, 13)
+    local head_fs = clamp(fs - 1, 9, 12)
+    local lbl_w = clamp(math.floor(w * 0.29), 68, 114)
+    local lbl_max_chars = math.max(8, math.floor((lbl_w - 6) / (fs * 0.58)))
+    local val_x = x + lbl_w + 8
+    local val_max_chars = math.max(12, math.floor((w - lbl_w - 12) / (fs * 0.56)))
+
+    for i, item in ipairs(entries) do
+        local ry = y + (i - 1) * row_h
+        local cy = ry + row_h / 2
+        if item.heading then
+            if i > 1 then
+                draw_rect(ass, x, ry + 1, w, 1, opts.panel_border, "60", 0, nil, 0)
+            end
+            draw_text(ass, x, cy + 1, item.heading, head_fs, opts.accent_color, 4, true)
+        else
+            draw_text(ass, x, cy, truncate_right(item.label, lbl_max_chars), fs, opts.text_color, 4, true)
+            draw_text(ass, val_x, cy, truncate_right(item.text, val_max_chars), fs, opts.text_muted, 4, false)
+        end
+    end
+end
+
+local function draw_help_page(ass)
+    -- Clear dock hitboxes so clicks never leak through to the timeline or buttons behind Help
+    state.hitboxes = {}
+
+    local cw = state.canvas_w
+    local ch = state.canvas_h
+    local pad_outer = cw < 480 and 8 or (cw < 720 and 12 or 18)
+    local mw = math.min(860, math.max(160, cw - pad_outer * 2))
+    local mh = math.min(476, math.max(120, ch - pad_outer * 2))
+    mw = math.min(mw, math.max(120, cw - 8))
+    mh = math.min(mh, math.max(100, ch - 8))
+    local mx = math.floor((cw - mw) / 2)
+    local my = math.floor((ch - mh) / 2)
+
+    state.help_bounds = { x = mx, y = my, w = mw, h = mh }
+
+    -- Full-screen dim scrim + centered Help modal card
+    draw_rect(ass, 0, 0, cw, ch, "080604", "40", 0, nil, 0)
+    draw_rect(ass, mx, my, mw, mh, opts.panel_bg, "0A", 8, opts.accent_color, 1.5)
+
+    local two_col   = (mw >= 640 and mh >= 350)
+    local inner_pad = mw < 420 and 10 or 16
+    local header_h  = mh < 230 and 26 or (mh < 340 and 30 or 38)
+    local title_fs  = mh < 230 and 12 or (mw < 460 and 13 or 16)
+    local close_w   = mw < 420 and 48 or 86
+    local close_h   = math.max(18, header_h - 10)
+    local close_x   = mx + mw - inner_pad - close_w
+    local close_y   = my + math.floor((header_h - close_h) / 2)
+
+    local title_text = mw < 440 and "Trimmer Help" or "mpv Trimmer — Help & Reference"
+    draw_text(ass, mx + inner_pad, my + header_h / 2, title_text, title_fs, opts.accent_color, 4, true)
+    if mw >= 320 then
+        local cur_theme = THEMES[opts.theme]
+        local th_label = mw < 480 and ("Theme: " .. (cur_theme and cur_theme.short or opts.theme)) or ("Theme: " .. (cur_theme and cur_theme.label or opts.theme))
+        local th_w = mw < 480 and 80 or 126
+        local th_x = close_x - 6 - th_w
+        draw_button(ass, "help_theme", th_x, close_y, th_w, close_h, th_label, {
+            font_size = mh < 230 and 10 or 11,
+            on_click  = cycle_theme,
+        })
+    end
+    draw_button(ass, "help_close", close_x, close_y, close_w, close_h, mw < 420 and "Close" or "Close (Esc)", {
+        font_size = mh < 230 and 10 or 11,
+        on_click  = close_help,
+    })
+
+    -- Header divider
+    draw_rect(ass, mx + inner_pad, my + header_h, mw - inner_pad * 2, 1, opts.panel_border, "40", 0, nil, 0)
+
+    local body_y = my + header_h + 8
+    if not two_col then
+        -- Compact/mini tabbed switcher so all content stays readable on tiny or portrait windows
+        local tab_h = mh < 230 and 22 or 26
+        local tab_y = my + header_h + 5
+        local tab_fs = mh < 230 and 10 or 12
+        layout_button_row(ass, {
+            { id = "help_tab_1", label = "1. Shortcuts",     weight = 1, active = state.help_tab == 1, on_click = function() set_help_tab(1) end },
+            { id = "help_tab_2", label = "2. Guide & Tools", weight = 1, active = state.help_tab == 2, on_click = function() set_help_tab(2) end },
+        }, mx + inner_pad, tab_y, mw - inner_pad * 2, tab_h, 6, tab_fs)
+        body_y = tab_y + tab_h + 6
+    end
+
+    local footer_h = mh >= 230 and (mh < 320 and 20 or 24) or 0
+    local body_bottom = my + mh - footer_h - 6
+    local body_h = math.max(56, body_bottom - body_y)
+    local content_w = mw - inner_pad * 2
+
+    if two_col then
+        local col_gap = 20
+        local col_w = math.floor((content_w - col_gap) / 2)
+        local left_x = mx + inner_pad
+        local right_x = left_x + col_w + col_gap
+        draw_help_shortcuts_col(ass, left_x, body_y, col_w, body_h, true)
+        draw_rect(ass, left_x + col_w + math.floor(col_gap / 2), body_y, 1, body_h, opts.panel_border, "55", 0, nil, 0)
+        draw_help_guide_col(ass, right_x, body_y, col_w, body_h)
+    else
+        if state.help_tab == 1 then
+            draw_help_shortcuts_col(ass, mx + inner_pad, body_y, content_w, body_h, false)
+        else
+            draw_help_guide_col(ass, mx + inner_pad, body_y, content_w, body_h)
+        end
+    end
+
+    if footer_h > 0 then
+        local fy = my + mh - footer_h
+        draw_rect(ass, mx + inner_pad, fy, content_w, 1, opts.panel_border, "50", 0, nil, 0)
+        local footer_fs = mh < 320 and 10 or 11
+        local footer_msg = two_col
+            and "Press Esc, h, ? or click outside to close  ·  Customize keys & encoder in script-opts/trimmer.conf"
+            or "Esc / h / click outside to close  ·  1 / 2 switch tab"
+        local max_c = math.max(18, math.floor(content_w / (footer_fs * 0.56)))
+        draw_text(ass, mx + mw / 2, fy + footer_h / 2, truncate_right(footer_msg, max_c), footer_fs, opts.text_muted, 5, false)
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -1711,17 +2064,27 @@ local function render_ui()
         ass:draw_stop()
     end
 
-    -- Playhead line + cap
+    -- Playhead line + prominent grab cap
     if state.duration > 0 then
         local px = time_to_x(state.time_pos)
-        draw_rect(ass, px - 1, L.ruler_y, 2, (L.timeline_y + L.timeline_h) - L.ruler_y + 3, opts.playhead_color, "00", 0)
+        local is_scrubbing = state.dragging and state.dragging.kind == "scrub"
+        local ph_hover = is_scrubbing or (
+            math.abs(state.mouse_x - px) <= 12
+            and state.mouse_y >= (L.ruler_y - 10)
+            and state.mouse_y <= (L.timeline_y + L.timeline_h + 4)
+        )
+        local line_w = ph_hover and 3 or 2
+        draw_rect(ass, px - (line_w / 2), L.ruler_y, line_w, (L.timeline_y + L.timeline_h) - L.ruler_y + 4, opts.playhead_color, "00", 0)
+        local cap_w = ph_hover and 7 or 6
         ass:new_event()
         ass:pos(0, 0)
-        ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H%s&\\1a&H00&}", opts.playhead_color))
+        ass:append(string.format("{\\an7\\bord1\\shad0\\1c&H%s&\\3c&H%s&\\1a&H00&}", opts.playhead_color, ph_hover and opts.seg_active_border or opts.panel_bg))
         ass:draw_start()
-        ass:move_to(px - 5, L.ruler_y - 2)
-        ass:line_to(px + 5, L.ruler_y - 2)
-        ass:line_to(px, L.ruler_y + 6)
+        ass:move_to(px - cap_w, L.ruler_y - 4)
+        ass:line_to(px + cap_w, L.ruler_y - 4)
+        ass:line_to(px + cap_w, L.ruler_y + 2)
+        ass:line_to(px, L.ruler_y + 9)
+        ass:line_to(px - cap_w, L.ruler_y + 2)
         ass:draw_stop()
     end
 
@@ -1833,21 +2196,34 @@ local function render_ui()
             weight       = full and 1.45 or 1.1,
             active       = state.mute_audio,
             active_color = opts.btn_danger,
-            active_text  = opts.text_color,
+            active_text  = "FFFFFF",
             on_click     = toggle_mute,
         })
         table.insert(row_speed, make_export_btn(full and ("Export · " .. export_mode_short) or "Export", full and 2.45 or 1.85))
         table.insert(row_speed, {
             id       = "preview_out",
             label    = full and "ffplay (p)" or "ffplay",
-            weight   = full and 1.3 or 1.2,
+            weight   = full and 1.25 or 1.1,
             disabled = not state.last_export_path,
             on_click = preview_last_export,
         })
         table.insert(row_speed, {
+            id       = "theme",
+            label    = full and ("Theme (" .. opts.theme_key .. ")") or "Clr",
+            weight   = full and 1.25 or 0.7,
+            on_click = cycle_theme,
+        })
+        table.insert(row_speed, {
+            id       = "help",
+            label    = full and ("Help (" .. opts.help_key .. ")") or "?",
+            weight   = full and 1.05 or 0.65,
+            active   = state.help_open,
+            on_click = toggle_help,
+        })
+        table.insert(row_speed, {
             id       = "close",
             label    = full and "Close (t)" or "Close",
-            weight   = full and 1.3 or 1.1,
+            weight   = full and 1.2 or 1.0,
             on_click = function() mp.commandv("script-binding", "trimmer-toggle") end,
         })
         layout_button_row(ass, row_speed, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
@@ -1888,14 +2264,22 @@ local function render_ui()
         layout_button_row(ass, row_b, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
 
         local row_c = {
-            { id = "audio_cycle", label = audio_lbl_short, weight = 1.1, disabled = #state.audio_tracks == 0, on_click = cycle_audio_track },
-            { id = "mute",        label = "Mute",          weight = 1.05, active = state.mute_audio, active_color = opts.btn_danger, active_text = opts.text_color, on_click = toggle_mute },
-            { id = "reset",       label = "Rst",           weight = 0.85, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
-            make_export_btn("Export (" .. export_mode_short .. ")", 2.4),
-            { id = "preview_out", label = "ffplay",        weight = 1.15, disabled = not state.last_export_path, on_click = preview_last_export },
-            { id = "close",       label = "Close",         weight = 1.05, on_click = function() mp.commandv("script-binding", "trimmer-toggle") end },
+            { id = "audio_cycle", label = audio_lbl_short, weight = 1.0,  disabled = #state.audio_tracks == 0, on_click = cycle_audio_track },
+            { id = "mute",        label = "Mute",          weight = 0.95, active = state.mute_audio, active_color = opts.btn_danger, active_text = "FFFFFF", on_click = toggle_mute },
+            { id = "reset",       label = "Rst",           weight = 0.75, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
+            make_export_btn("Export (" .. export_mode_short .. ")", 2.15),
+            { id = "preview_out", label = "ffplay",        weight = 1.0,  disabled = not state.last_export_path, on_click = preview_last_export },
+            { id = "theme",       label = "Clr",           weight = 0.7,  on_click = cycle_theme },
+            { id = "help",        label = "?",             weight = 0.6,  active = state.help_open, on_click = toggle_help },
+            { id = "close",       label = "Close",         weight = 0.95, on_click = function() mp.commandv("script-binding", "trimmer-toggle") end },
         }
         layout_button_row(ass, row_c, L.track_x, row3_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+    end
+
+    if state.help_open then
+        draw_help_page(ass)
+    else
+        state.help_bounds = nil
     end
 
     main_overlay.data = ass.text
@@ -1952,18 +2336,62 @@ local function find_handle_hit(mx, my)
     return nil
 end
 
+local function flush_pending_seek()
+    if state.seek_flush_timer then
+        state.seek_flush_timer:kill()
+        state.seek_flush_timer = nil
+    end
+    if state.pending_seek_t ~= nil and state.duration > 0 then
+        local target = clamp(state.pending_seek_t, 0, math.max(0, state.duration - 0.001))
+        state.pending_seek_t = nil
+        state.last_seek_wall = mp.get_time()
+        mp.commandv("seek", string.format("%.6f", target), "absolute+exact")
+    end
+end
+
+local function scrub_seek_to(t, force_exact)
+    if state.duration <= 0 then return end
+    local target = clamp(t, 0, math.max(0, state.duration - 0.001))
+    state.time_pos = target
+
+    local now = mp.get_time()
+    if force_exact or (now - state.last_seek_wall) >= 0.035 then
+        if state.seek_flush_timer then
+            state.seek_flush_timer:kill()
+            state.seek_flush_timer = nil
+        end
+        state.pending_seek_t = nil
+        state.last_seek_wall = now
+        mp.commandv("seek", string.format("%.6f", target), "absolute+exact")
+    else
+        state.pending_seek_t = target
+        if not state.seek_flush_timer then
+            state.seek_flush_timer = mp.add_timeout(0.04, flush_pending_seek)
+        end
+    end
+end
+
+local function stop_drag_poll()
+    if state.drag_poll_timer then
+        state.drag_poll_timer:kill()
+        state.drag_poll_timer = nil
+    end
+    state.last_drag_mx = -1
+end
+
 local function apply_drag(mx)
     local drag = state.dragging
     if not drag or state.duration <= 0 then return end
 
+    state.last_drag_mx = mx
     local raw_t = x_to_time(mx)
-    local t, _ = find_nearest_keyframe(raw_t)
     local min_d = opts.min_section_duration
 
     if drag.kind == "scrub" then
-        mp.set_property_number("time-pos", t)
-        state.time_pos = t
+        -- Smooth 1:1 playhead scrubbing (never stuck on sparse keyframes)
+        scrub_seek_to(raw_t, false)
     elseif drag.kind == "start" then
+        local t = find_nearest_keyframe(raw_t)
         local sec = state.sections[drag.sec_idx]
         if not sec then return end
         local prev = state.sections[drag.sec_idx - 1]
@@ -1979,9 +2407,10 @@ local function apply_drag(mx)
         if drag.linked_idx and prev then
             prev.end_time = clamped
         end
-        mp.set_property_number("time-pos", clamped)
+        scrub_seek_to(clamped, false)
         sync_ab_loop()
     elseif drag.kind == "end" then
+        local t = find_nearest_keyframe(raw_t)
         local sec = state.sections[drag.sec_idx]
         if not sec then return end
         local nxt = state.sections[drag.sec_idx + 1]
@@ -1997,11 +2426,29 @@ local function apply_drag(mx)
         if drag.linked_idx and nxt then
             nxt.start_time = clamped
         end
-        mp.set_property_number("time-pos", clamped)
+        scrub_seek_to(clamped, false)
         sync_ab_loop()
     end
 
     schedule_render()
+end
+
+local function start_drag_poll()
+    stop_drag_poll()
+    -- Polling fallback guarantees smooth dragging even if a platform coalesces MOUSE_MOVE during MBTN_LEFT hold
+    state.drag_poll_timer = mp.add_periodic_timer(0.025, function()
+        if not state.active or not state.dragging then
+            stop_drag_poll()
+            return
+        end
+        local mx, my = get_mouse_osd()
+        if mx >= 0 then
+            state.mouse_x, state.mouse_y = mx, my
+            if math.abs(mx - state.last_drag_mx) > 0.25 then
+                apply_drag(mx)
+            end
+        end
+    end)
 end
 
 local function on_mouse_move()
@@ -2014,14 +2461,29 @@ local function on_mouse_move()
     end
 end
 
+local function on_wheel_scrub(delta_sec)
+    if not state.active or state.duration <= 0 then return end
+    local target = clamp(state.time_pos + delta_sec, 0, math.max(0, state.duration - 0.001))
+    scrub_seek_to(target, true)
+    sync_preview_speed(target)
+    schedule_render()
+end
+
 local function on_mouse_left(event)
     if not state.active then return end
     state.mouse_x, state.mouse_y = get_mouse_osd()
 
     if event.event == "up" then
         if state.dragging then
+            local finished_kind = state.dragging.kind
+            stop_drag_poll()
             state.dragging = nil
-            sync_preview_speed()
+            if finished_kind == "scrub" then
+                scrub_seek_to(state.time_pos, true)
+            else
+                flush_pending_seek()
+            end
+            sync_preview_speed(state.time_pos)
             schedule_render()
         end
         return
@@ -2032,7 +2494,7 @@ local function on_mouse_left(event)
     local mx, my = state.mouse_x, state.mouse_y
     local L = LAYOUT
 
-    -- 1. Check UI buttons first
+    -- 1. Check UI buttons first (also covers Help modal buttons when open)
     for i = #state.hitboxes, 1, -1 do
         local hb = state.hitboxes[i]
         if point_in_rect(mx, my, hb.x, hb.y, hb.w, hb.h) then
@@ -2041,34 +2503,55 @@ local function on_mouse_left(event)
         end
     end
 
-    -- 2. Check draggable section boundary handles
+    -- When Help modal is open, clicking outside closes it and blocks clicks to the timeline underneath
+    if state.help_open then
+        local b = state.help_bounds
+        if b and not point_in_rect(mx, my, b.x, b.y, b.w, b.h) then
+            close_help()
+        end
+        return
+    end
+
+    -- 2. Check Playhead Cap grab (highest priority above timeline so playhead is always grabbable even on edges)
+    if state.duration > 0 then
+        local px = time_to_x(state.time_pos)
+        if math.abs(mx - px) <= 12 and my >= (L.ruler_y - 10) and my <= (L.timeline_y + 2) then
+            state.dragging = { kind = "scrub" }
+            apply_drag(mx)
+            start_drag_poll()
+            return
+        end
+    end
+
+    -- 3. Check ruler scrub strip (expanded slightly left/right for effortless scrubbing to 0% or 100%)
+    if point_in_rect(mx, my, L.track_x - 8, L.ruler_y - 8, L.track_w + 16, L.ruler_h + 10) then
+        state.dragging = { kind = "scrub" }
+        apply_drag(mx)
+        start_drag_poll()
+        return
+    end
+
+    -- 4. Check draggable section boundary handles inside timeline track
     local handle = find_handle_hit(mx, my)
     if handle then
         state.active_section = handle.sec_idx
         state.dragging = handle
         apply_drag(mx)
+        start_drag_poll()
         return
     end
 
-    -- 3. Check ruler scrub strip
-    if point_in_rect(mx, my, L.track_x, L.ruler_y - 4, L.track_w, L.ruler_h + 6) then
-        state.dragging = { kind = "scrub" }
-        apply_drag(mx)
-        return
-    end
-
-    -- 4. Check section body click -> select section & seek
-    if point_in_rect(mx, my, L.track_x, L.timeline_y, L.track_w, L.timeline_h) then
+    -- 5. Check playhead shaft / section body -> select section & immediately allow drag-to-scrub
+    if point_in_rect(mx, my, L.track_x - 4, L.timeline_y, L.track_w + 8, L.timeline_h + 4) then
         local clicked_t = x_to_time(mx)
         local idx = find_section_at_time(clicked_t)
         if idx then
             state.active_section = idx
             sync_ab_loop()
         end
-        local snapped_t = find_nearest_keyframe(clicked_t)
-        mp.set_property_number("time-pos", snapped_t)
-        sync_preview_speed(snapped_t)
-        schedule_render()
+        state.dragging = { kind = "scrub" }
+        apply_drag(mx)
+        start_drag_poll()
         return
     end
 end
@@ -2082,26 +2565,50 @@ local function bind_forced(key, name, fn, flags)
     table.insert(forced_bindings, name)
 end
 
+local function guard_help(fn)
+    return function()
+        if state.help_open then return end
+        fn()
+    end
+end
+
 local function enable_forced_bindings()
     forced_bindings = {}
-    bind_forced("MBTN_LEFT",          "trimmer-mbtn-left",  on_mouse_left, { complex = true })
-    bind_forced("MOUSE_MOVE",         "trimmer-mouse-move", on_mouse_move)
-    bind_forced(opts.split_key,       "trimmer-split",      split_at_playhead)
-    bind_forced(opts.set_start_key,   "trimmer-set-start",  function() set_active_boundary("start") end)
-    bind_forced(opts.set_end_key,     "trimmer-set-end",    function() set_active_boundary("end") end)
-    bind_forced(opts.delete_key,      "trimmer-delete",     toggle_exclude_active)
-    bind_forced(opts.play_pause_key,  "trimmer-play-pause", function() mp.command("cycle pause") end)
-    bind_forced(opts.step_back_key,   "trimmer-step-back",  function() mp.command("frame-back-step") end, { repeatable = true })
-    bind_forced(opts.step_fwd_key,    "trimmer-step-fwd",   function() mp.command("frame-step") end, { repeatable = true })
-    bind_forced(opts.prev_section_key,"trimmer-prev-sec",   function() select_section(state.active_section - 1, true) end)
-    bind_forced(opts.next_section_key,"trimmer-next-sec",   function() select_section(state.active_section + 1, true) end)
-    bind_forced(opts.snap_key,        "trimmer-snap",       toggle_snap)
-    bind_forced(opts.loop_key,        "trimmer-loop",       toggle_loop)
-    bind_forced(opts.mute_key,        "trimmer-mute",       toggle_mute)
-    bind_forced(opts.audio_cycle_key,    "trimmer-audio",        cycle_audio_track)
-    bind_forced(opts.export_key,         "trimmer-export",       run_export)
-    bind_forced(opts.preview_export_key, "trimmer-preview-out",  preview_last_export)
-    bind_forced("ESC",                   "trimmer-close-esc",    function() mp.commandv("script-binding", "trimmer-toggle") end)
+    bind_forced("MBTN_LEFT",             "trimmer-mbtn-left",    on_mouse_left, { complex = true })
+    bind_forced("MOUSE_MOVE",            "trimmer-mouse-move",   on_mouse_move)
+    bind_forced("WHEEL_UP",              "trimmer-wheel-up",     guard_help(function() on_wheel_scrub(opts.wheel_seek_step) end))
+    bind_forced("WHEEL_DOWN",            "trimmer-wheel-down",   guard_help(function() on_wheel_scrub(-opts.wheel_seek_step) end))
+    bind_forced("Shift+WHEEL_UP",        "trimmer-wheel-fstep",  guard_help(function() mp.command("frame-step") end))
+    bind_forced("Shift+WHEEL_DOWN",      "trimmer-wheel-bstep",  guard_help(function() mp.command("frame-back-step") end))
+    bind_forced(opts.split_key,          "trimmer-split",        guard_help(split_at_playhead))
+    bind_forced(opts.set_start_key,      "trimmer-set-start",    guard_help(function() set_active_boundary("start") end))
+    bind_forced(opts.set_end_key,        "trimmer-set-end",      guard_help(function() set_active_boundary("end") end))
+    bind_forced(opts.delete_key,         "trimmer-delete",       guard_help(toggle_exclude_active))
+    bind_forced(opts.play_pause_key,     "trimmer-play-pause",   guard_help(function() mp.command("cycle pause") end))
+    bind_forced(opts.step_back_key,      "trimmer-step-back",    guard_help(function() mp.command("frame-back-step") end), { repeatable = true })
+    bind_forced(opts.step_fwd_key,       "trimmer-step-fwd",     guard_help(function() mp.command("frame-step") end), { repeatable = true })
+    bind_forced(opts.prev_section_key,   "trimmer-prev-sec",     guard_help(function() select_section(state.active_section - 1, true) end))
+    bind_forced(opts.next_section_key,   "trimmer-next-sec",     guard_help(function() select_section(state.active_section + 1, true) end))
+    bind_forced(opts.snap_key,           "trimmer-snap",         guard_help(toggle_snap))
+    bind_forced(opts.loop_key,           "trimmer-loop",         guard_help(toggle_loop))
+    bind_forced(opts.mute_key,           "trimmer-mute",         guard_help(toggle_mute))
+    bind_forced(opts.audio_cycle_key,    "trimmer-audio",        guard_help(cycle_audio_track))
+    bind_forced(opts.export_key,         "trimmer-export",       guard_help(run_export))
+    bind_forced(opts.preview_export_key, "trimmer-preview-out",  guard_help(preview_last_export))
+    bind_forced(opts.help_key,           "trimmer-help",         toggle_help)
+    bind_forced(opts.theme_key,          "trimmer-theme",        cycle_theme)
+    bind_forced("?",                     "trimmer-help-qmark",   toggle_help)
+    bind_forced("F1",                    "trimmer-help-f1",      toggle_help)
+    bind_forced("1",                     "trimmer-help-tab1",    function() if state.help_open then set_help_tab(1) end end)
+    bind_forced("2",                     "trimmer-help-tab2",    function() if state.help_open then set_help_tab(2) end end)
+    bind_forced("TAB",                   "trimmer-help-tabnext", function() if state.help_open then set_help_tab(state.help_tab == 1 and 2 or 1) end end)
+    bind_forced("ESC",                   "trimmer-close-esc",    function()
+        if state.help_open then
+            close_help()
+        else
+            mp.commandv("script-binding", "trimmer-toggle")
+        end
+    end)
 end
 
 local function disable_forced_bindings()
@@ -2115,7 +2622,8 @@ local function toggle_editor()
     state.active = not state.active
 
     if state.active then
-        state.pre_editor_speed = mp.get_property_number("speed", 1.0)
+        state.pre_editor_speed    = mp.get_property_number("speed", 1.0)
+        state.pre_window_dragging = mp.get_property_bool("window-dragging", true)
         state.duration = mp.get_property_number("duration", 0) or 0
         state.time_pos = mp.get_property_number("time-pos", 0) or 0
         state.paused   = mp.get_property_bool("pause", false)
@@ -2125,17 +2633,27 @@ local function toggle_editor()
             init_sections()
         end
 
+        -- Prevent built-in mpv OSC and window-dragging from hijacking MBTN_LEFT / MOUSE_MOVE over the timeline
+        mp.set_property_bool("window-dragging", false)
+        mp.commandv("script-message", "osc-visibility", "never", "no-osd")
+
         enable_forced_bindings()
         sync_ab_loop()
         sync_preview_speed()
         render_ui()
     else
-        state.dragging = nil
+        stop_drag_poll()
+        flush_pending_seek()
+        state.dragging    = nil
+        state.help_open   = false
+        state.help_bounds = nil
         disable_forced_bindings()
         main_overlay:remove()
         mp.set_property("ab-loop-a", "no")
         mp.set_property("ab-loop-b", "no")
         mp.set_property_number("speed", state.pre_editor_speed or 1.0)
+        mp.set_property_bool("window-dragging", state.pre_window_dragging ~= false)
+        mp.commandv("script-message", "osc-visibility", "auto", "no-osd")
     end
 end
 
@@ -2144,6 +2662,8 @@ end
 --------------------------------------------------------------------------------
 mp.observe_property("time-pos", "number", function(_, val)
     if val == nil then return end
+    -- Never let lagging decoder timestamps snap the playhead backward mid-drag
+    if state.dragging then return end
     state.time_pos = val
     if state.active then
         sync_preview_speed(val)
@@ -2211,7 +2731,13 @@ local function handle_file_loaded()
     state.paused           = mp.get_property_bool("pause", false)
     state.mute_audio       = mp.get_property_bool("mute", false)
     state.loop_active      = false
+    stop_drag_poll()
     state.dragging         = nil
+    state.pending_seek_t   = nil
+    if state.seek_flush_timer then
+        state.seek_flush_timer:kill()
+        state.seek_flush_timer = nil
+    end
     state.keyframes        = {}
     state.last_skip_time   = 0
     state.last_export_path = nil
@@ -2238,6 +2764,11 @@ mp.add_timeout(0.05, function()
 end)
 
 mp.register_event("shutdown", function()
+    stop_drag_poll()
+    if state.seek_flush_timer then
+        state.seek_flush_timer:kill()
+        state.seek_flush_timer = nil
+    end
     abort_keyframe_probe()
     if state.export_cmd then
         mp.abort_async_command(state.export_cmd)

@@ -3,6 +3,8 @@ import { Check, Copy, Download, RotateCcw } from 'lucide-react';
 import {
   DEFAULT_CONFIG,
   generateConfFile,
+  THEME_ORDER,
+  THEME_PRESETS,
   TrimmerConfig,
 } from '../lib/trimmerEngine';
 
@@ -45,35 +47,89 @@ export function OptionsConfigurator({
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left Configuration Form */}
-      <div className="lg:col-span-7 rounded-lg border border-[#232B38] bg-[#131822]">
-        <div className="flex items-center justify-between border-b border-[#232B38] px-5 py-4">
+      <div className="lg:col-span-7 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)]">
+        <div className="flex items-center justify-between border-b border-[var(--studio-border)] px-5 py-4">
           <div>
-            <h2 className="text-sm font-semibold text-[#F1F5F9]">
+            <h2 className="text-sm font-semibold text-[var(--studio-text-strong)]">
               Options Table Configuration
             </h2>
-            <p className="mt-0.5 text-xs text-[#94A3B8]">
+            <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
               Changes update the live simulator, FFmpeg command builder, and downloaded trimmer.lua
             </p>
           </div>
           <button
             type="button"
             onClick={() => onChange(DEFAULT_CONFIG)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-1.5 text-xs font-medium text-[#94A3B8] transition-colors hover:text-[#F1F5F9] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:text-[var(--studio-text)] whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Defaults
           </button>
         </div>
 
-        <div className="divide-y divide-[#1E2633]">
+        <div className="divide-y divide-[var(--studio-border)]">
+          {/* Theme Preset Picker */}
+          <div className="p-5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-semibold text-[var(--studio-text)]">
+                  OSD & Studio Color Theme
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                  Applies to both mpv&apos;s OSD overlay (also switchable live with{' '}
+                  <code className="font-mono text-[var(--studio-text)]">{config.themeKey}</code>) and
+                  this studio.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {THEME_ORDER.map((id) => {
+                const t = THEME_PRESETS[id];
+                const selected = config.theme === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => update('theme', id)}
+                    className={`flex items-center justify-between gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors ${
+                      selected
+                        ? 'border-[var(--studio-accent)] bg-[var(--studio-surface-2)]'
+                        : 'border-[var(--studio-border)] bg-[var(--studio-bg)] hover:border-[var(--studio-muted)]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[var(--studio-text-strong)] truncate">
+                        {t.label}
+                      </div>
+                      <div className="font-mono text-[10px] text-[var(--studio-muted)]">
+                        theme={id}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
+                      <span
+                        className="h-3.5 w-3.5 rounded-sm border border-black/20"
+                        style={{ backgroundColor: t.osdPanelBg }}
+                      />
+                      <span
+                        className="h-3.5 w-3.5 rounded-sm"
+                        style={{ backgroundColor: t.osdAccent }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Encoding & Output */}
           <div className="p-5 space-y-4">
-            <h3 className="text-xs font-semibold text-[#E2E8F0]">
+            <h3 className="text-xs font-semibold text-[var(--studio-text)]">
               Video Encoder & Output
             </h3>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">Video Encoder</span>
+                <span className="text-xs text-[var(--studio-muted)]">Video Encoder</span>
                 <select
                   value={config.videoEncoder}
                   onChange={(e) =>
@@ -82,7 +138,7 @@ export function OptionsConfigurator({
                       e.target.value as TrimmerConfig['videoEncoder']
                     )
                   }
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 >
                   <option value="libx264">libx264 (CPU H.264)</option>
                   <option value="libx265">libx265 (CPU HEVC)</option>
@@ -93,47 +149,49 @@ export function OptionsConfigurator({
 
               {isVaapi ? (
                 <label className="block space-y-1.5">
-                  <span className="text-xs text-[#94A3B8]">VAAPI Quality (QP)</span>
+                  <span className="text-xs text-[var(--studio-muted)]">VAAPI Quality (QP)</span>
                   <input
                     type="number"
                     min={10}
                     max={40}
                     value={config.vaapiQp}
                     onChange={(e) => update('vaapiQp', Number(e.target.value) || 20)}
-                    className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono tabular-nums text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono tabular-nums text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                   />
                 </label>
               ) : (
                 <label className="block space-y-1.5">
-                  <span className="text-xs text-[#94A3B8]">CRF Quality (lower = better)</span>
+                  <span className="text-xs text-[var(--studio-muted)]">
+                    CRF Quality (lower = better)
+                  </span>
                   <input
                     type="number"
                     min={0}
                     max={51}
                     value={config.videoCrf}
                     onChange={(e) => update('videoCrf', Number(e.target.value) || 18)}
-                    className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono tabular-nums text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono tabular-nums text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                   />
                 </label>
               )}
 
               {isVaapi ? (
                 <label className="block space-y-1.5">
-                  <span className="text-xs text-[#94A3B8]">VAAPI Device Path</span>
+                  <span className="text-xs text-[var(--studio-muted)]">VAAPI Device Path</span>
                   <input
                     type="text"
                     value={config.vaapiDevice}
                     onChange={(e) => update('vaapiDevice', e.target.value)}
-                    className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                   />
                 </label>
               ) : (
                 <label className="block space-y-1.5">
-                  <span className="text-xs text-[#94A3B8]">Encoder Preset</span>
+                  <span className="text-xs text-[var(--studio-muted)]">Encoder Preset</span>
                   <select
                     value={config.videoPreset}
                     onChange={(e) => update('videoPreset', e.target.value)}
-                    className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                   >
                     <option value="ultrafast">ultrafast</option>
                     <option value="veryfast">veryfast</option>
@@ -145,11 +203,13 @@ export function OptionsConfigurator({
               )}
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">Audio Bitrate ({config.audioEncoder})</span>
+                <span className="text-xs text-[var(--studio-muted)]">
+                  Audio Bitrate ({config.audioEncoder})
+                </span>
                 <select
                   value={config.audioBitrate}
                   onChange={(e) => update('audioBitrate', e.target.value)}
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 >
                   <option value="128k">128k</option>
                   <option value="192k">192k</option>
@@ -159,17 +219,17 @@ export function OptionsConfigurator({
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">Output Filename Suffix</span>
+                <span className="text-xs text-[var(--studio-muted)]">Output Filename Suffix</span>
                 <input
                   type="text"
                   value={config.outputSuffix}
                   onChange={(e) => update('outputSuffix', e.target.value)}
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">
+                <span className="text-xs text-[var(--studio-muted)]">
                   Output Directory (blank = next to video, or ~~exe_dir/exports)
                 </span>
                 <input
@@ -177,7 +237,7 @@ export function OptionsConfigurator({
                   value={config.outputDir}
                   placeholder="~~exe_dir/exports"
                   onChange={(e) => update('outputDir', e.target.value)}
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] placeholder-[#475569] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] placeholder-[var(--studio-muted)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
             </div>
@@ -185,31 +245,31 @@ export function OptionsConfigurator({
 
           {/* Portable Binaries & Preview */}
           <div className="p-5 space-y-3">
-            <h3 className="text-xs font-semibold text-[#E2E8F0]">
+            <h3 className="text-xs font-semibold text-[var(--studio-text)]">
               Portable Folder & ffplay Preview
             </h3>
-            <p className="text-xs text-[#94A3B8]">
+            <p className="text-xs text-[var(--studio-muted)]">
               Resolves ffmpeg, ffprobe, and ffplay directly from the folder containing mpv.exe
               before falling back to system PATH. Works when double-clicking video files from any
               drive or folder.
             </p>
             <div className="flex flex-wrap items-center gap-6 pt-1">
-              <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={config.autoResolvePortableBins}
                   onChange={(e) => update('autoResolvePortableBins', e.target.checked)}
-                  className="h-4 w-4 rounded border-[#334155] bg-[#0B0E14] accent-[#E59A3C]"
+                  className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
                 />
                 Auto-detect ffmpeg / ffprobe / ffplay next to mpv
               </label>
 
-              <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={config.previewAfterExport}
                   onChange={(e) => update('previewAfterExport', e.target.checked)}
-                  className="h-4 w-4 rounded border-[#334155] bg-[#0B0E14] accent-[#E59A3C]"
+                  className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
                 />
                 Auto-open exported clip in ffplay on completion
               </label>
@@ -218,12 +278,12 @@ export function OptionsConfigurator({
 
           {/* Speed & Snapping */}
           <div className="p-5 space-y-4">
-            <h3 className="text-xs font-semibold text-[#E2E8F0]">
+            <h3 className="text-xs font-semibold text-[var(--studio-text)]">
               Speed & Timeline Behavior
             </h3>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">UI Scale (0.5–2.5)</span>
+                <span className="text-xs text-[var(--studio-muted)]">UI Scale (0.5–2.5)</span>
                 <input
                   type="number"
                   step={0.05}
@@ -231,12 +291,12 @@ export function OptionsConfigurator({
                   max={2.5}
                   value={config.uiScale}
                   onChange={(e) => update('uiScale', Number(e.target.value) || 1.0)}
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono tabular-nums text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono tabular-nums text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">Speed Step</span>
+                <span className="text-xs text-[var(--studio-muted)]">Speed Step</span>
                 <input
                   type="number"
                   step={0.05}
@@ -244,22 +304,22 @@ export function OptionsConfigurator({
                   max={1}
                   value={config.speedStep}
                   onChange={(e) => update('speedStep', Number(e.target.value) || 0.25)}
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono tabular-nums text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono tabular-nums text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">Speed Presets</span>
+                <span className="text-xs text-[var(--studio-muted)]">Speed Presets</span>
                 <input
                   type="text"
                   value={config.speedPresets}
                   onChange={(e) => update('speedPresets', e.target.value)}
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[#94A3B8]">KF Snap (sec)</span>
+                <span className="text-xs text-[var(--studio-muted)]">KF Snap (sec)</span>
                 <input
                   type="number"
                   step={0.05}
@@ -269,28 +329,28 @@ export function OptionsConfigurator({
                   onChange={(e) =>
                     update('snapThresholdSec', Number(e.target.value) || 0.75)
                   }
-                  className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono tabular-nums text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono tabular-nums text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </label>
             </div>
 
             <div className="flex flex-wrap items-center gap-6 pt-1">
-              <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={config.snapToKeyframes}
                   onChange={(e) => update('snapToKeyframes', e.target.checked)}
-                  className="h-4 w-4 rounded border-[#334155] bg-[#0B0E14] accent-[#E59A3C]"
+                  className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
                 />
                 Enable Snap to Keyframes by default
               </label>
 
-              <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={config.skipExcludedInPreview}
                   onChange={(e) => update('skipExcludedInPreview', e.target.checked)}
-                  className="h-4 w-4 rounded border-[#334155] bg-[#0B0E14] accent-[#E59A3C]"
+                  className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
                 />
                 Skip excluded sections during live preview
               </label>
@@ -299,8 +359,8 @@ export function OptionsConfigurator({
 
           {/* Hotkeys */}
           <div className="p-5 space-y-4">
-            <h3 className="text-xs font-semibold text-[#E2E8F0]">Primary Hotkeys</h3>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-6">
+            <h3 className="text-xs font-semibold text-[var(--studio-text)]">Primary Hotkeys</h3>
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
               {(
                 [
                   ['toggleKey', 'Toggle UI'],
@@ -309,15 +369,17 @@ export function OptionsConfigurator({
                   ['setEndKey', 'Set Out'],
                   ['deleteKey', 'Cut/Drop'],
                   ['previewExportKey', 'ffplay'],
+                  ['helpKey', 'Help'],
+                  ['themeKey', 'Theme'],
                 ] as const
               ).map(([field, label]) => (
                 <label key={field} className="block space-y-1.5">
-                  <span className="text-xs text-[#94A3B8]">{label}</span>
+                  <span className="text-xs text-[var(--studio-muted)]">{label}</span>
                   <input
                     type="text"
                     value={config[field]}
                     onChange={(e) => update(field, e.target.value)}
-                    className="w-full rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-[#F1F5F9] focus:border-[#E59A3C] focus:outline-none"
+                    className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                   />
                 </label>
               ))}
@@ -327,20 +389,20 @@ export function OptionsConfigurator({
       </div>
 
       {/* Right script-opts/trimmer.conf Output */}
-      <div className="lg:col-span-5 flex flex-col rounded-lg border border-[#232B38] bg-[#131822]">
-        <div className="flex items-center justify-between border-b border-[#232B38] px-5 py-4">
+      <div className="lg:col-span-5 flex flex-col rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)]">
+        <div className="flex items-center justify-between border-b border-[var(--studio-border)] px-5 py-4">
           <div>
-            <h2 className="font-mono text-sm font-semibold text-[#F1F5F9]">
+            <h2 className="font-mono text-sm font-semibold text-[var(--studio-text-strong)]">
               script-opts/trimmer.conf
             </h2>
-            <p className="mt-0.5 text-xs text-[#94A3B8]">
+            <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
               Optional mpv override file read by mp.options
             </p>
           </div>
           <button
             type="button"
             onClick={handleCopyConf}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#232B38] bg-[#0B0E14] px-3 py-1.5 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#334155] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap shrink-0"
           >
             {copiedConf ? (
               <>
@@ -349,7 +411,7 @@ export function OptionsConfigurator({
               </>
             ) : (
               <>
-                <Copy className="h-3.5 w-3.5 text-[#94A3B8]" />
+                <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
                 Copy
               </>
             )}
@@ -357,7 +419,7 @@ export function OptionsConfigurator({
         </div>
 
         <div className="flex-1 p-5 flex flex-col justify-between gap-4">
-          <pre className="overflow-x-auto rounded-md border border-[#1E2633] bg-[#0B0E14] p-4 font-mono text-xs leading-6 text-[#CBD5E1]">
+          <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-xs leading-6 text-[var(--studio-subtle)]">
             {confText}
           </pre>
 
@@ -365,15 +427,15 @@ export function OptionsConfigurator({
             <button
               type="button"
               onClick={handleDownloadConf}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-[#232B38] bg-[#0B0E14] px-4 py-2 text-xs font-medium text-[#E2E8F0] transition-colors hover:border-[#334155] whitespace-nowrap"
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-4 py-2 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap"
             >
-              <Download className="h-3.5 w-3.5 text-[#94A3B8]" />
+              <Download className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
               Download trimmer.conf
             </button>
             <button
               type="button"
               onClick={onDownloadLua}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-[#E59A3C] px-4 py-2 text-xs font-semibold text-[#0B0E14] transition-colors hover:bg-[#F0AD56] whitespace-nowrap"
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-[var(--studio-accent)] px-4 py-2 text-xs font-semibold text-[var(--studio-accent-fg)] transition-colors hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
               Download trimmer.lua
