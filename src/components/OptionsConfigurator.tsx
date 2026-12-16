@@ -219,6 +219,50 @@ export function OptionsConfigurator({
               </label>
 
               <label className="block space-y-1.5">
+                <span className="text-xs text-[var(--studio-muted)]">Export Mode</span>
+                <select
+                  value={config.exportMode}
+                  onChange={(e) =>
+                    update('exportMode', e.target.value as TrimmerConfig['exportMode'])
+                  }
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
+                >
+                  <option value="auto">auto (Copy 1.0x + Filtergraph fallback)</option>
+                  <option value="copy">copy (Prefer -c copy lossless cut)</option>
+                  <option value="reencode">reencode (Always Filtergraph)</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs text-[var(--studio-muted)]">
+                  Output Format (blank = keep source format)
+                </span>
+                <input
+                  type="text"
+                  value={config.outputFormat}
+                  placeholder="auto (mp4, mkv, webm, avi, gif...)"
+                  onChange={(e) => update('outputFormat', e.target.value)}
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] placeholder-[var(--studio-muted)] focus:border-[var(--studio-accent)] focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs text-[var(--studio-muted)]">
+                  Fallback Format (for rmvb, wtv, bik, dv, raw)
+                </span>
+                <select
+                  value={config.fallbackFormat}
+                  onChange={(e) => update('fallbackFormat', e.target.value)}
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
+                >
+                  <option value="mp4">mp4 (Universal H.264/AAC)</option>
+                  <option value="mkv">mkv (Matroska all-codec)</option>
+                  <option value="mov">mov (QuickTime)</option>
+                  <option value="webm">webm (VP9/Opus)</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
                 <span className="text-xs text-[var(--studio-muted)]">Output Filename Suffix</span>
                 <input
                   type="text"
@@ -228,7 +272,7 @@ export function OptionsConfigurator({
                 />
               </label>
 
-              <label className="block space-y-1.5">
+              <label className="block space-y-1.5 sm:col-span-2">
                 <span className="text-xs text-[var(--studio-muted)]">
                   Output Directory (blank = next to video, or ~~exe_dir/exports)
                 </span>
@@ -354,13 +398,23 @@ export function OptionsConfigurator({
                 />
                 Skip excluded sections during live preview
               </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.disableDblclickFullscreen}
+                  onChange={(e) => update('disableDblclickFullscreen', e.target.checked)}
+                  className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
+                />
+                Disable mouse double-click fullscreen (use f key)
+              </label>
             </div>
           </div>
 
           {/* Hotkeys */}
           <div className="p-5 space-y-4">
             <h3 className="text-xs font-semibold text-[var(--studio-text)]">Primary Hotkeys</h3>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">
               {(
                 [
                   ['toggleKey', 'Toggle UI'],
@@ -368,6 +422,9 @@ export function OptionsConfigurator({
                   ['setStartKey', 'Set In'],
                   ['setEndKey', 'Set Out'],
                   ['deleteKey', 'Cut/Drop'],
+                  ['joinKey', '+ Combine'],
+                  ['moveLeftKey', 'Move Left'],
+                  ['moveRightKey', 'Move Right'],
                   ['previewExportKey', 'ffplay'],
                   ['helpKey', 'Help'],
                   ['themeKey', 'Theme'],

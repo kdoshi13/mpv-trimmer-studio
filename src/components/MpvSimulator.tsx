@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Film, RotateCcw, Upload } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Copy, Film, Plus, RotateCcw, Upload, X } from 'lucide-react';
 import {
   AudioTrack,
   buildExportPlan,
@@ -8,10 +8,12 @@ import {
   formatSpeed,
   formatTime,
   formatTimeShort,
+  getTimelineSlots,
   Section,
   THEME_PRESETS,
   ThemePalette,
   TrimmerConfig,
+  VideoSource,
 } from '../lib/trimmerEngine';
 
 interface MpvSimulatorProps {
@@ -27,6 +29,32 @@ const DEMO_AUDIO_TRACKS: AudioTrack[] = [
   { id: 1, ffIndex: 0, lang: 'eng', title: 'Main Stereo' },
   { id: 2, ffIndex: 1, lang: 'jpn', title: 'Commentary' },
   { id: 3, ffIndex: 2, lang: 'und', title: 'Ambient Mix' },
+];
+
+const DEMO_EXTRA_CLIPS = [
+  { filename: 'broll_drone_cut.mp4', duration: 24.0, width: 1280, height: 720, fps: 60 },
+  { filename: 'outro_title_card.mov', duration: 15.0, width: 1920, height: 1080, fps: 30 },
+  { filename: 'webcam_reaction.webm', duration: 18.0, width: 1280, height: 720, fps: 30 },
+];
+
+const DEMO_FORMAT_SAMPLES = [
+  'studio_capture_4k.mkv',
+  'camera_clip.mp4',
+  'web_stream.webm',
+  'iphone_prores.mov',
+  'legacy_divx.avi',
+  'flash_stream.flv',
+  'windows_media.wmv',
+  'broadcast_cut.ts',
+  'dvd_rip.vob',
+  'ogg_theora.ogv',
+  'mobile_video.3gp',
+  'master_edit.mxf',
+  'real_archive.rmvb',
+  'tv_recording.wtv',
+  'raw_bitstream.h264',
+  'animated_loop.gif',
+  'animated_clip.webp',
 ];
 
 interface WindowPreset {
@@ -55,8 +83,34 @@ function generateDemoKeyframes(duration: number): number[] {
 type DragState =
   | null
   | { kind: 'scrub' }
-  | { kind: 'start'; secIdx: number; linkedIdx: number | null }
-  | { kind: 'end'; secIdx: number; linkedIdx: number | null };
+  | {
+      kind: 'start';
+      secIdx: number;
+      linkedIdx: number | null;
+      slotStart: number;
+      slotEnd: number;
+      totalDur: number;
+    }
+  | {
+      kind: 'end';
+      secIdx: number;
+      linkedIdx: number | null;
+      slotStart: number;
+      slotEnd: number;
+      totalDur: number;
+    }
+  | {
+      kind: 'dragPending';
+      secIdx: number;
+      startX: number;
+      ghostW: number;
+    }
+  | {
+      kind: 'reorder';
+      secIdx: number;
+      dropIdx: number;
+      ghostW: number;
+    };
 
 interface ExportBadgeState {
   status: 'running' | 'success' | 'error';
@@ -210,24 +264,32 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     WINDOW_PRESETS.find((p) => p.id === winPresetId) ?? WINDOW_PRESETS[0];
 
   const [editorActive, setEditorActive] = useState(true);
-  const [filename, setFilename] = useState('studio_capture_4k.mkv');
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [duration, setDuration] = useState(DEFAULT_DURATION);
+  const [sources, setSources] = useState<VideoSource[]>(() => [
+    {
+      id: 1,
+      filename: 'studio_capture_4k.mkv',
+      duration: DEFAULT_DURATION,
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      url: null,
+      keyframes: generateDemoKeyframes(DEFAULT_DURATION),
+      audioTracks: DEMO_AUDIO_TRACKS,
+    },
+  ]);
+  const [activeSrcIdx, setActiveSrcIdx] = useState(1);
   const [timePos, setTimePos] = useState(14.5);
   const [paused, setPaused] = useState(false);
 
   const [sections, setSections] = useState<Section[]>([
-    { id: 1, startTime: 0, endTime: 12.5, speed: 1.0, excluded: false },
-    { id: 2, startTime: 12.5, endTime: 25.0, speed: 2.0, excluded: false },
-    { id: 3, startTime: 25.0, endTime: 37.5, speed: 1.0, excluded: true },
-    { id: 4, startTime: 37.5, endTime: 60.0, speed: 0.5, excluded: false },
+    { id: 1, srcIdx: 1, startTime: 0, endTime: 12.5, speed: 1.0, excluded: false },
+    { id: 2, srcIdx: 1, startTime: 12.5, endTime: 25.0, speed: 2.0, excluded: false },
+    { id: 3, srcIdx: 1, startTime: 25.0, endTime: 37.5, speed: 1.0, excluded: true },
+    { id: 4, srcIdx: 1, startTime: 37.5, endTime: 60.0, speed: 0.5, excluded: false },
   ]);
   const nextIdRef = useRef(5);
   const [activeIdx, setActiveIdx] = useState(1);
 
-  const [keyframes, setKeyframes] = useState<number[]>(() =>
-    generateDemoKeyframes(DEFAULT_DURATION)
-  );
   const [snapKeyframes, setSnapKeyframes] = useState(config.snapToKeyframes);
   const [skipExcluded, setSkipExcluded] = useState(config.skipExcludedInPreview);
   const [loopActive, setLoopActive] = useState(false);
@@ -247,8 +309,18 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const combineInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingVideoSeekRef = useRef<number | null>(null);
   const exportTimerRef = useRef<number | null>(null);
   const dismissTimerRef = useRef<number | null>(null);
+
+  const primarySource = sources[0];
+  const currentSource = sources[activeSrcIdx - 1] ?? primarySource;
+  const filename = primarySource.filename;
+  const duration = currentSource.duration;
+  const keyframes = currentSource.keyframes;
+  const hasAnyLocalVideo = sources.some((s) => !!s.url);
+  const multiClips = sources.length > 1;
 
   const L = useMemo(
     () => computeResponsiveLayout(winPreset.w, winPreset.h, config.uiScale),
@@ -266,49 +338,142 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   const safeActiveIdx = clamp(activeIdx, 0, Math.max(0, sections.length - 1));
   const activeSection = sections[safeActiveIdx] ?? null;
 
+  const { slots, totalDuration: totalTimelineDur } = useMemo(
+    () => getTimelineSlots(sections),
+    [sections]
+  );
+  const dispDur = totalTimelineDur > 0 ? totalTimelineDur : duration;
+
+  const totalKeyframesCount = useMemo(
+    () => sources.reduce((acc, s) => acc + s.keyframes.length, 0),
+    [sources]
+  );
+
   const exportPlan = useMemo(
     () =>
       buildExportPlan({
         sections,
         inputFile: filename,
+        sources,
+        activeSourceIdx: activeSrcIdx,
         muteAudio,
         audioTracks: DEMO_AUDIO_TRACKS,
         selectedAid,
         config,
       }),
-    [sections, filename, muteAudio, selectedAid, config]
+    [sections, filename, sources, activeSrcIdx, muteAudio, selectedAid, config]
   );
 
   const timeToX = useCallback(
-    (t: number) => L.trackX + clamp(duration > 0 ? t / duration : 0, 0, 1) * L.trackW,
-    [L.trackX, L.trackW, duration]
+    (tlT: number, total = dispDur) => L.trackX + clamp(total > 0 ? tlT / total : 0, 0, 1) * L.trackW,
+    [L.trackX, L.trackW, dispDur]
   );
 
   const xToTime = useCallback(
-    (x: number) => clamp((x - L.trackX) / L.trackW, 0, 1) * duration,
-    [L.trackX, L.trackW, duration]
+    (x: number, total = dispDur) => clamp((x - L.trackX) / L.trackW, 0, 1) * total,
+    [L.trackX, L.trackW, dispDur]
+  );
+
+  const timelineToSource = useCallback(
+    (tlT: number): { idx: number; sec: Section; srcIdx: number; srcTime: number } | null => {
+      if (slots.length === 0) return null;
+      for (const sl of slots) {
+        if (tlT <= sl.slotEnd + 0.0005 || sl.idx === slots.length - 1) {
+          const offset = clamp(tlT - sl.slotStart, 0, sl.dur);
+          return {
+            idx: sl.idx,
+            sec: sl.sec,
+            srcIdx: sl.srcIdx,
+            srcTime: sl.sec.startTime + offset,
+          };
+        }
+      }
+      const last = slots[slots.length - 1];
+      return {
+        idx: last.idx,
+        sec: last.sec,
+        srcIdx: last.srcIdx,
+        srcTime: last.sec.endTime,
+      };
+    },
+    [slots]
+  );
+
+  const sourceToTimeline = useCallback(
+    (srcT: number, prefIdx?: number): number => {
+      if (slots.length === 0) return clamp(srcT, 0, duration);
+      if (prefIdx !== undefined && slots[prefIdx]) {
+        const sl = slots[prefIdx];
+        if (
+          sl.srcIdx === activeSrcIdx &&
+          srcT >= sl.sec.startTime - 0.05 &&
+          srcT <= sl.sec.endTime + 0.05
+        ) {
+          return sl.slotStart + clamp(srcT - sl.sec.startTime, 0, sl.dur);
+        }
+      }
+      for (const sl of slots) {
+        if (
+          sl.srcIdx === activeSrcIdx &&
+          srcT >= sl.sec.startTime - 0.01 &&
+          srcT <= sl.sec.endTime + 0.01
+        ) {
+          return sl.slotStart + clamp(srcT - sl.sec.startTime, 0, sl.dur);
+        }
+      }
+      const activeSl = slots[safeActiveIdx];
+      return activeSl ? activeSl.slotStart : 0;
+    },
+    [slots, duration, activeSrcIdx, safeActiveIdx]
   );
 
   const findSectionAt = useCallback(
-    (t: number) => {
-      const idx = sections.findIndex((s) => t >= s.startTime - 0.002 && t <= s.endTime + 0.002);
+    (t: number, srcIdx = activeSrcIdx) => {
+      const idx = sections.findIndex(
+        (s) =>
+          (s.srcIdx ?? 1) === srcIdx &&
+          t >= s.startTime - 0.002 &&
+          t <= s.endTime + 0.002
+      );
       return idx >= 0 ? { idx, sec: sections[idx] } : null;
     },
-    [sections]
+    [sections, activeSrcIdx]
   );
 
   const seekTo = useCallback(
-    (t: number) => {
-      const clamped = clamp(t, 0, duration);
+    (t: number, targetSrcIdx = activeSrcIdx) => {
+      const srcObj = sources[targetSrcIdx - 1] ?? currentSource;
+      const clamped = clamp(t, 0, srcObj.duration);
+      if (targetSrcIdx !== activeSrcIdx) {
+        pendingVideoSeekRef.current = clamped;
+        setActiveSrcIdx(targetSrcIdx);
+        setTimePos(clamped);
+        return;
+      }
       setTimePos(clamped);
-      if (videoRef.current && videoUrl) {
+      if (videoRef.current && currentSource.url) {
         videoRef.current.currentTime = clamped;
       }
     },
-    [duration, videoUrl]
+    [activeSrcIdx, sources, currentSource]
   );
 
-  // Playback loop
+  // Sync seek position whenever <video> element mounts for a newly switched source
+  useEffect(() => {
+    if (!currentSource.url || !videoRef.current) return;
+    if (pendingVideoSeekRef.current !== null) {
+      const target = pendingVideoSeekRef.current;
+      pendingVideoSeekRef.current = null;
+      const vid = videoRef.current;
+      const apply = () => {
+        vid.currentTime = target;
+      };
+      if (vid.readyState >= 1) apply();
+      else vid.addEventListener('loadedmetadata', apply, { once: true });
+    }
+  }, [activeSrcIdx, currentSource.url]);
+
+  // Playback loop (follows arranged section order across combined clips)
   useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
@@ -317,11 +482,19 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       const dt = Math.min((now - lastTs) / 1000, 0.1);
       lastTs = now;
 
-      const hit = findSectionAt(timePos);
+      const actSec = sections[safeActiveIdx];
+      const actSameSrc = actSec && (actSec.srcIdx ?? 1) === activeSrcIdx;
+      const hit =
+        actSameSrc &&
+        timePos >= actSec.startTime - 0.03 &&
+        timePos <= actSec.endTime + 0.03
+          ? { idx: safeActiveIdx, sec: actSec }
+          : findSectionAt(timePos, activeSrcIdx);
+
       const targetSpeed = editorActive && hit && !hit.sec.excluded ? hit.sec.speed : 1.0;
       setLiveMpvSpeed(targetSpeed);
 
-      if (videoRef.current && videoUrl) {
+      if (videoRef.current && currentSource.url) {
         const vid = videoRef.current;
         if (Math.abs(vid.playbackRate - targetSpeed) > 0.01) {
           vid.playbackRate = clamp(targetSpeed, 0.25, 8.0);
@@ -334,46 +507,66 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       }
 
       if (!paused && !dragging) {
-        setTimePos((prev) => {
-          let next =
-            videoRef.current && videoUrl
-              ? videoRef.current.currentTime
-              : prev + dt * targetSpeed;
+        const curNext =
+          videoRef.current && currentSource.url
+            ? videoRef.current.currentTime
+            : timePos + dt * targetSpeed;
 
-          if (editorActive && loopActive && activeSection) {
-            if (next >= activeSection.endTime || next < activeSection.startTime - 0.05) {
-              next = activeSection.startTime;
-              if (videoRef.current && videoUrl) videoRef.current.currentTime = next;
-              return next;
+        if (editorActive && loopActive && actSec) {
+          if ((actSec.srcIdx ?? 1) !== activeSrcIdx) {
+            seekTo(actSec.startTime, actSec.srcIdx ?? 1);
+          } else if (curNext >= actSec.endTime || curNext < actSec.startTime - 0.05) {
+            seekTo(actSec.startTime, activeSrcIdx);
+          } else {
+            setTimePos(curNext);
+          }
+        } else if (editorActive && actSec && (actSec.srcIdx ?? 1) === activeSrcIdx && curNext >= actSec.endTime - 0.02) {
+          // Advance sequentially in arranged order
+          let nextKeptIdx = -1;
+          for (let i = safeActiveIdx + 1; i < sections.length; i++) {
+            if (!sections[i].excluded) {
+              nextKeptIdx = i;
+              break;
             }
           }
-
-          if (editorActive && skipExcluded) {
-            const cur = sections.find(
-              (s) => next >= s.startTime - 0.002 && next <= s.endTime + 0.002
-            );
-            if (!cur || cur.excluded) {
-              const nextKept = sections.find((s) => !s.excluded && s.startTime > next + 0.01);
-              if (nextKept) {
-                next = nextKept.startTime;
-                if (videoRef.current && videoUrl) videoRef.current.currentTime = next;
-                return next;
-              }
-              const firstKept = sections.find((s) => !s.excluded);
-              if (firstKept) {
-                next = firstKept.startTime;
-                if (videoRef.current && videoUrl) videoRef.current.currentTime = next;
-                return next;
-              }
+          if (nextKeptIdx === -1) {
+            nextKeptIdx = sections.findIndex((s) => !s.excluded);
+          }
+          if (nextKeptIdx >= 0) {
+            const nxt = sections[nextKeptIdx];
+            setActiveIdx(nextKeptIdx);
+            seekTo(nxt.startTime, nxt.srcIdx ?? 1);
+          } else {
+            seekTo(0, 1);
+          }
+        } else if (editorActive && skipExcluded && (!hit || hit.sec.excluded)) {
+          let nextKeptIdx = -1;
+          for (let i = safeActiveIdx; i < sections.length; i++) {
+            const s = sections[i];
+            if (!s.excluded && ((s.srcIdx ?? 1) !== activeSrcIdx || s.startTime > curNext + 0.01)) {
+              nextKeptIdx = i;
+              break;
             }
           }
-
-          if (next >= duration) {
-            next = 0;
-            if (videoRef.current && videoUrl) videoRef.current.currentTime = 0;
+          if (nextKeptIdx === -1) {
+            nextKeptIdx = sections.findIndex((s) => !s.excluded);
           }
-          return next;
-        });
+          if (nextKeptIdx >= 0) {
+            const nxt = sections[nextKeptIdx];
+            setActiveIdx(nextKeptIdx);
+            seekTo(nxt.startTime, nxt.srcIdx ?? 1);
+          }
+        } else if (curNext >= duration) {
+          const first = sections[0];
+          if (first) {
+            setActiveIdx(0);
+            seekTo(first.startTime, first.srcIdx ?? 1);
+          } else {
+            seekTo(0, 1);
+          }
+        } else {
+          setTimePos(curNext);
+        }
       }
 
       rafId = requestAnimationFrame(tick);
@@ -386,19 +579,21 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     dragging,
     duration,
     sections,
+    safeActiveIdx,
+    activeSrcIdx,
     editorActive,
     loopActive,
-    activeSection,
     skipExcluded,
     findSectionAt,
     timePos,
-    videoUrl,
+    currentSource.url,
     muteAudio,
+    seekTo,
   ]);
 
-  // Procedural backdrop canvas matched to active simulated window dimensions
+  // Procedural backdrop canvas matched to active simulated window & active clip source
   useEffect(() => {
-    if (videoUrl) return;
+    if (currentSource.url) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -406,7 +601,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
     const w = canvas.width;
     const h = canvas.height;
-    const sceneIdx = Math.floor(timePos / 12.5) % 5;
+    const sceneIdx = (Math.floor(timePos / 12.5) + (activeSrcIdx - 1) * 2) % 5;
 
     const palettes = [
       ['#111827', '#1E293B', '#334155'],
@@ -425,11 +620,11 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     ctx.fillRect(0, 0, w, h);
 
     // Kinetic horizon glow
-    const angle = timePos * 1.4;
+    const angle = timePos * 1.4 + (activeSrcIdx - 1) * 1.1;
     const cx = w * 0.5 + Math.cos(angle * 0.65) * (w * 0.16);
     const cy = h * 0.28 + Math.sin(angle * 0.9) * (h * 0.08);
     const orb = ctx.createRadialGradient(cx, cy, 4, cx, cy, Math.min(w, h) * 0.36);
-    orb.addColorStop(0, palette.osdAccent + '3D');
+    orb.addColorStop(0, (activeSrcIdx > 1 ? palette.osdSegFast : palette.osdAccent) + '44');
     orb.addColorStop(0.5, accent + '44');
     orb.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = orb;
@@ -440,11 +635,24 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     ctx.fillStyle = 'rgba(241, 245, 249, 0.45)';
     ctx.fillRect(sweepX - 1.5, h * 0.08, 3, h * 0.34);
 
+    // Clip watermark top-left when combining multiple sources
+    if (multiClips) {
+      const tagFs = clamp(Math.round(w * 0.012), 10, 14);
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
+      ctx.font = `600 ${tagFs}px "JetBrains Mono", monospace`;
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        `CLIP V${activeSrcIdx} · ${currentSource.filename} (${currentSource.width}×${currentSource.height})`,
+        18,
+        24
+      );
+    }
+
     // Burn-in timecode scaled to window
     const tcSize = clamp(Math.round(Math.min(w, h) * 0.065), 18, 44);
     const subSize = clamp(Math.round(tcSize * 0.36), 10, 15);
     const centerY = h * 0.28;
-    const frameNum = Math.floor(timePos * 30);
+    const frameNum = Math.floor(timePos * currentSource.fps);
 
     ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
     ctx.font = `600 ${tcSize}px "JetBrains Mono", monospace`;
@@ -454,7 +662,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
     ctx.font = `500 ${subSize}px "JetBrains Mono", monospace`;
     ctx.fillText(
-      `SCENE 0${sceneIdx + 1} · F${String(frameNum).padStart(4, '0')} · ${formatSpeed(liveMpvSpeed)}`,
+      `V${activeSrcIdx} · SCENE 0${sceneIdx + 1} · F${String(frameNum).padStart(4, '0')} · ${formatSpeed(liveMpvSpeed)}`,
       w / 2,
       centerY + subSize * 1.9
     );
@@ -464,33 +672,163 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       ctx.font = `500 ${Math.max(11, subSize)}px "Plus Jakarta Sans", sans-serif`;
       ctx.fillText(`Press "${config.toggleKey}" to open trimmer.lua OSD`, w / 2, h - 22);
     }
-  }, [timePos, videoUrl, liveMpvSpeed, editorActive, config.toggleKey, winPreset.w, winPreset.h, palette.osdAccent]);
+  }, [
+    timePos,
+    currentSource.url,
+    currentSource.filename,
+    currentSource.width,
+    currentSource.height,
+    currentSource.fps,
+    activeSrcIdx,
+    multiClips,
+    liveMpvSpeed,
+    editorActive,
+    config.toggleKey,
+    winPreset.w,
+    winPreset.h,
+    palette.osdAccent,
+    palette.osdSegFast,
+  ]);
 
   const resetSections = useCallback(
-    (dur = duration) => {
-      setSections([{ id: 1, startTime: 0, endTime: dur, speed: 1.0, excluded: false }]);
+    (dur = primarySource.duration) => {
+      setSources((prev) => {
+        prev.slice(1).forEach((s) => {
+          if (s.url) URL.revokeObjectURL(s.url);
+        });
+        return [prev[0]];
+      });
+      setSections([{ id: 1, srcIdx: 1, startTime: 0, endTime: dur, speed: 1.0, excluded: false }]);
       nextIdRef.current = 2;
       setActiveIdx(0);
+      setActiveSrcIdx(1);
+      setTimePos(0);
       setLoopActive(false);
     },
-    [duration]
+    [primarySource.duration]
   );
 
+  const moveSection = useCallback((fromIdx: number, toIdx: number) => {
+    setSections((prev) => {
+      if (prev.length <= 1) return prev;
+      const from = clamp(fromIdx, 0, prev.length - 1);
+      const to = clamp(toIdx, 0, prev.length - 1);
+      if (from === to) return prev;
+      const next = [...prev];
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item);
+      return next;
+    });
+    setActiveIdx((prev) => {
+      const clampedTo = clamp(toIdx, 0, Math.max(0, sections.length - 1));
+      return fromIdx === prev ? clampedTo : clampedTo;
+    });
+  }, [sections.length]);
+
+  const shiftActiveSection = useCallback(
+    (delta: number) => {
+      if (sections.length <= 1) return;
+      const nextIdx = clamp(safeActiveIdx + delta, 0, sections.length - 1);
+      if (nextIdx !== safeActiveIdx) {
+        moveSection(safeActiveIdx, nextIdx);
+      }
+    },
+    [sections.length, safeActiveIdx, moveSection]
+  );
+
+  const addDemoClip = useCallback(() => {
+    const sample = DEMO_EXTRA_CLIPS[(sources.length - 1) % DEMO_EXTRA_CLIPS.length];
+    const newId = sources.length + 1;
+    const newSource: VideoSource = {
+      id: newId,
+      filename: sample.filename,
+      duration: sample.duration,
+      width: sample.width,
+      height: sample.height,
+      fps: sample.fps,
+      url: null,
+      keyframes: generateDemoKeyframes(sample.duration),
+      audioTracks: DEMO_AUDIO_TRACKS.slice(0, 1),
+    };
+    const newSec: Section = {
+      id: nextIdRef.current++,
+      srcIdx: newId,
+      startTime: 0,
+      endTime: sample.duration,
+      speed: 1.0,
+      excluded: false,
+    };
+    setSources((prev) => [...prev, newSource]);
+    setSections((prev) => {
+      const next = [...prev, newSec];
+      setActiveIdx(next.length - 1);
+      return next;
+    });
+    setActiveSrcIdx(newId);
+    setTimePos(0);
+    if (dismissTimerRef.current) window.clearTimeout(dismissTimerRef.current);
+    setExportBadge({
+      status: 'success',
+      mode: 'Combine',
+      outPath: `Added V${newId}: ${sample.filename} (${sample.width}×${sample.height})`,
+      elapsed: 0,
+      message: `Combined Clip #${newId} appended to timeline`,
+    });
+    dismissTimerRef.current = window.setTimeout(() => setExportBadge(null), 3200);
+  }, [sources.length]);
+
+  const removeCombinedSource = useCallback((srcId: number) => {
+    if (srcId <= 1) return;
+    setSources((prev) => {
+      const target = prev.find((s) => s.id === srcId);
+      if (target?.url) URL.revokeObjectURL(target.url);
+      const filtered = prev.filter((s) => s.id !== srcId);
+      // Re-index ids sequentially (1..N)
+      const idMap = new Map<number, number>();
+      const reindexed = filtered.map((s, idx) => {
+        const nextId = idx + 1;
+        idMap.set(s.id, nextId);
+        return { ...s, id: nextId };
+      });
+      setSections((prevSecs) => {
+        const remaining = prevSecs
+          .filter((sec) => (sec.srcIdx ?? 1) !== srcId)
+          .map((sec) => ({ ...sec, srcIdx: idMap.get(sec.srcIdx ?? 1) ?? 1 }));
+        setActiveIdx((cur) => clamp(cur, 0, Math.max(0, remaining.length - 1)));
+        return remaining;
+      });
+      setActiveSrcIdx(1);
+      setTimePos(0);
+      return reindexed;
+    });
+  }, []);
+
   const splitAtPlayhead = useCallback(() => {
+    const srcKfs = currentSource.keyframes;
     const snap = findNearestKeyframe(
       timePos,
-      keyframes,
+      srcKfs,
       snapKeyframes,
       config.snapThresholdSec
     );
     const t = snap.time;
-    const idx = sections.findIndex((s) => t >= s.startTime - 0.002 && t <= s.endTime + 0.002);
+    const actSec = sections[safeActiveIdx];
+    let idx = sections.findIndex(
+      (s) =>
+        (s.srcIdx ?? 1) === activeSrcIdx &&
+        t >= s.startTime - 0.002 &&
+        t <= s.endTime + 0.002
+    );
+    if (idx < 0 && actSec && (actSec.srcIdx ?? 1) === activeSrcIdx && t >= actSec.startTime && t <= actSec.endTime) {
+      idx = safeActiveIdx;
+    }
     if (idx < 0) return;
     const sec = sections[idx];
     if (t - sec.startTime < MIN_SEC_DUR || sec.endTime - t < MIN_SEC_DUR) return;
 
     const right: Section = {
       id: nextIdRef.current++,
+      srcIdx: sec.srcIdx ?? activeSrcIdx,
       startTime: t,
       endTime: sec.endTime,
       speed: sec.speed,
@@ -501,7 +839,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     next.splice(idx + 1, 0, right);
     setSections(next);
     setActiveIdx(idx + 1);
-  }, [timePos, keyframes, snapKeyframes, config.snapThresholdSec, sections]);
+  }, [timePos, currentSource.keyframes, snapKeyframes, config.snapThresholdSec, sections, safeActiveIdx, activeSrcIdx]);
 
   const toggleExcludeActive = useCallback(() => {
     setSections((prev) =>
@@ -521,9 +859,17 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
   const setActiveBoundary = useCallback(
     (edge: 'start' | 'end') => {
+      const secObj = sections[safeActiveIdx];
+      if (!secObj) return;
+      const srcIdx = secObj.srcIdx ?? 1;
+      if (srcIdx !== activeSrcIdx) {
+        seekTo(edge === 'start' ? secObj.startTime : secObj.endTime, srcIdx);
+        return;
+      }
+      const srcObj = sources[srcIdx - 1] ?? currentSource;
       const snap = findNearestKeyframe(
         timePos,
-        keyframes,
+        srcObj.keyframes,
         snapKeyframes,
         config.snapThresholdSec
       );
@@ -534,23 +880,31 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         if (!sec) return prev;
         if (edge === 'start') {
           const prevSec = next[safeActiveIdx - 1];
-          const lo = prevSec ? prevSec.startTime + MIN_SEC_DUR : 0;
+          const samePrev =
+            prevSec &&
+            (prevSec.srcIdx ?? 1) === srcIdx &&
+            Math.abs(prevSec.endTime - sec.startTime) < 0.02;
+          const lo = samePrev ? prevSec.startTime + MIN_SEC_DUR : 0;
           const hi = sec.endTime - MIN_SEC_DUR;
           const val = clamp(t, lo, hi);
-          if (prevSec && val < prevSec.endTime) prevSec.endTime = val;
+          if (samePrev) prevSec.endTime = val;
           sec.startTime = val;
         } else {
           const nextSec = next[safeActiveIdx + 1];
+          const sameNext =
+            nextSec &&
+            (nextSec.srcIdx ?? 1) === srcIdx &&
+            Math.abs(nextSec.startTime - sec.endTime) < 0.02;
           const lo = sec.startTime + MIN_SEC_DUR;
-          const hi = nextSec ? nextSec.endTime - MIN_SEC_DUR : duration;
+          const hi = sameNext ? nextSec.endTime - MIN_SEC_DUR : srcObj.duration;
           const val = clamp(t, lo, hi);
-          if (nextSec && val > nextSec.startTime) nextSec.startTime = val;
+          if (sameNext) nextSec.startTime = val;
           sec.endTime = val;
         }
         return next;
       });
     },
-    [timePos, keyframes, snapKeyframes, config.snapThresholdSec, safeActiveIdx, duration]
+    [sections, safeActiveIdx, activeSrcIdx, sources, currentSource, timePos, snapKeyframes, config.snapThresholdSec, seekTo]
   );
 
   const cycleAudioTrack = useCallback(() => {
@@ -689,7 +1043,25 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         return;
       }
 
-      if (e.key.toLowerCase() === config.splitKey.toLowerCase()) {
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        shiftActiveSection(-1);
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        shiftActiveSection(1);
+        return;
+      }
+
+      if (e.key.toLowerCase() === config.joinKey.toLowerCase()) {
+        e.preventDefault();
+        if (hasAnyLocalVideo) {
+          combineInputRef.current?.click();
+        } else {
+          addDemoClip();
+        }
+      } else if (e.key.toLowerCase() === config.splitKey.toLowerCase()) {
         e.preventDefault();
         splitAtPlayhead();
       } else if (e.key === config.setStartKey) {
@@ -715,13 +1087,15 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         const prevIdx = clamp(safeActiveIdx - 1, 0, sections.length - 1);
+        const s = sections[prevIdx];
         setActiveIdx(prevIdx);
-        seekTo(sections[prevIdx].startTime);
+        if (s) seekTo(s.startTime, s.srcIdx ?? 1);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         const nextIdx = clamp(safeActiveIdx + 1, 0, sections.length - 1);
+        const s = sections[nextIdx];
         setActiveIdx(nextIdx);
-        seekTo(sections[nextIdx].startTime);
+        if (s) seekTo(s.startTime, s.srcIdx ?? 1);
       } else if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSnapKeyframes((v) => !v);
@@ -748,11 +1122,15 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     config.toggleKey,
     config.themeKey,
     config.helpKey,
+    config.joinKey,
     config.splitKey,
     config.setStartKey,
     config.setEndKey,
     config.previewExportKey,
     onCycleTheme,
+    hasAnyLocalVideo,
+    addDemoClip,
+    shiftActiveSection,
     splitAtPlayhead,
     setActiveBoundary,
     toggleExcludeActive,
@@ -777,22 +1155,62 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     [L.canvasW, L.canvasH]
   );
 
+  const computeDropSlotIndex = useCallback(
+    (osdX: number, draggedSecIdx: number): number => {
+      if (slots.length <= 1) return draggedSecIdx;
+      const targetTl = xToTime(osdX, dispDur);
+      for (let i = 0; i < slots.length; i++) {
+        const sl = slots[i];
+        const mid = sl.slotStart + sl.dur / 2;
+        if (targetTl < mid) {
+          return i > draggedSecIdx ? i - 1 : i;
+        }
+      }
+      return slots.length - 1;
+    },
+    [slots, xToTime, dispDur]
+  );
+
   const applyDragAtOsdX = useCallback(
     (osdX: number, drag: DragState) => {
       if (!drag) return;
-      const rawT = xToTime(osdX);
 
       if (drag.kind === 'scrub') {
-        seekTo(rawT);
+        const rawTl = xToTime(osdX, dispDur);
+        const mapped = timelineToSource(rawTl);
+        if (mapped) {
+          setActiveIdx(mapped.idx);
+          seekTo(mapped.srcTime, mapped.srcIdx);
+        }
         return;
       }
 
-      const { time: t } = findNearestKeyframe(
-        rawT,
-        keyframes,
-        snapKeyframes,
-        config.snapThresholdSec
-      );
+      if (drag.kind === 'dragPending') {
+        if (Math.abs(osdX - drag.startX) >= 7 && sections.length > 1) {
+          const dropIdx = computeDropSlotIndex(osdX, drag.secIdx);
+          setDragging({
+            kind: 'reorder',
+            secIdx: drag.secIdx,
+            dropIdx,
+            ghostW: drag.ghostW,
+          });
+        }
+        return;
+      }
+
+      if (drag.kind === 'reorder') {
+        const dropIdx = computeDropSlotIndex(osdX, drag.secIdx);
+        setDragging((prev) =>
+          prev && prev.kind === 'reorder' ? { ...prev, dropIdx } : prev
+        );
+        return;
+      }
+
+      const targetTl = xToTime(osdX, drag.totalDur);
+      const secCur = sections[drag.secIdx];
+      if (!secCur) return;
+      const srcIdx = secCur.srcIdx ?? 1;
+      const srcObj = sources[srcIdx - 1] ?? currentSource;
 
       setSections((prev) => {
         const next = prev.map((s) => ({ ...s }));
@@ -801,35 +1219,52 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
         if (drag.kind === 'start') {
           const prevSec = next[drag.secIdx - 1];
-          const lo =
-            drag.linkedIdx !== null && prevSec
-              ? prevSec.startTime + MIN_SEC_DUR
-              : prevSec
-              ? prevSec.endTime
-              : 0;
+          const isLinked = drag.linkedIdx !== null && prevSec;
+          const base = sec.startTime + (targetTl - drag.slotStart);
+          const { time: snapped } = findNearestKeyframe(
+            base,
+            srcObj.keyframes,
+            snapKeyframes,
+            config.snapThresholdSec
+          );
+          const lo = isLinked ? prevSec.startTime + MIN_SEC_DUR : 0;
           const hi = sec.endTime - MIN_SEC_DUR;
-          const val = clamp(t, lo, hi);
+          const val = clamp(snapped, lo, hi);
           sec.startTime = val;
-          if (drag.linkedIdx !== null && prevSec) prevSec.endTime = val;
-          seekTo(val);
+          if (isLinked) prevSec.endTime = val;
+          seekTo(val, srcIdx);
         } else {
           const nextSec = next[drag.secIdx + 1];
+          const isLinked = drag.linkedIdx !== null && nextSec;
+          const base = sec.endTime + (targetTl - drag.slotEnd);
+          const { time: snapped } = findNearestKeyframe(
+            base,
+            srcObj.keyframes,
+            snapKeyframes,
+            config.snapThresholdSec
+          );
           const lo = sec.startTime + MIN_SEC_DUR;
-          const hi =
-            drag.linkedIdx !== null && nextSec
-              ? nextSec.endTime - MIN_SEC_DUR
-              : nextSec
-              ? nextSec.startTime
-              : duration;
-          const val = clamp(t, lo, hi);
+          const hi = isLinked ? nextSec.endTime - MIN_SEC_DUR : srcObj.duration;
+          const val = clamp(snapped, lo, hi);
           sec.endTime = val;
-          if (drag.linkedIdx !== null && nextSec) nextSec.startTime = val;
-          seekTo(val);
+          if (isLinked) nextSec.startTime = val;
+          seekTo(val, srcIdx);
         }
         return next;
       });
     },
-    [xToTime, keyframes, snapKeyframes, config.snapThresholdSec, seekTo, duration]
+    [
+      xToTime,
+      dispDur,
+      timelineToSource,
+      seekTo,
+      sections,
+      sources,
+      currentSource,
+      computeDropSlotIndex,
+      snapKeyframes,
+      config.snapThresholdSec,
+    ]
   );
 
   useEffect(() => {
@@ -839,7 +1274,20 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       setHoverOsd(osd);
       applyDragAtOsdX(osd.x, dragging);
     };
-    const onUp = () => setDragging(null);
+    const onUp = (e: PointerEvent) => {
+      const osd = clientToOsd(e.clientX, e.clientY);
+      if (dragging.kind === 'dragPending') {
+        const rawTl = xToTime(osd.x, dispDur);
+        const mapped = timelineToSource(rawTl);
+        if (mapped) {
+          setActiveIdx(mapped.idx);
+          seekTo(mapped.srcTime, mapped.srcIdx);
+        }
+      } else if (dragging.kind === 'reorder') {
+        moveSection(dragging.secIdx, dragging.dropIdx);
+      }
+      setDragging(null);
+    };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -847,15 +1295,16 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [dragging, clientToOsd, applyDragAtOsdX]);
+  }, [dragging, clientToOsd, applyDragAtOsdX, xToTime, dispDur, timelineToSource, seekTo, moveSection]);
 
   const handleTrackPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (helpOpen) return;
     const osd = clientToOsd(e.clientX, e.clientY);
 
     // 1. Playhead cap grab (highest priority above timeline so playhead is always grabbable)
-    if (duration > 0) {
-      const px = timeToX(timePos);
+    if (dispDur > 0) {
+      const tlPos = sourceToTimeline(timePos, safeActiveIdx);
+      const px = timeToX(tlPos, dispDur);
       if (Math.abs(osd.x - px) <= 12 && osd.y >= L.rulerY - 10 && osd.y <= L.timelineY + 2) {
         const drag: DragState = { kind: 'scrub' };
         setDragging(drag);
@@ -878,31 +1327,56 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     }
 
     // 3. Section boundary handles
-    if (osd.y >= L.timelineY && osd.y <= L.timelineY + L.timelineH) {
-      const order = [safeActiveIdx, ...sections.map((_, i) => i).filter((i) => i !== safeActiveIdx)];
+    if (osd.y >= L.timelineY && osd.y <= L.timelineY + L.timelineH && slots.length > 0) {
+      const order = [safeActiveIdx, ...slots.map((sl) => sl.idx).filter((i) => i !== safeActiveIdx)];
       for (const i of order) {
-        const s = sections[i];
-        if (!s) continue;
-        const sx = timeToX(s.startTime);
-        const ex = timeToX(s.endTime);
+        const sl = slots[i];
+        if (!sl) continue;
+        const s = sl.sec;
+        const sx = timeToX(sl.slotStart, dispDur);
+        const ex = timeToX(sl.slotEnd, dispDur);
         const sw = ex - sx;
         const hitW = Math.min(L.handleHitW, Math.max(3, sw * 0.35));
         const distS = Math.abs(osd.x - sx);
         const distE = Math.abs(osd.x - ex);
         if (distS <= hitW && distS <= distE) {
           const prev = sections[i - 1];
-          const linkedIdx = prev && Math.abs(prev.endTime - s.startTime) < 0.02 ? i - 1 : null;
+          const linkedIdx =
+            prev &&
+            (prev.srcIdx ?? 1) === (s.srcIdx ?? 1) &&
+            Math.abs(prev.endTime - s.startTime) < 0.02
+              ? i - 1
+              : null;
           setActiveIdx(i);
-          const drag: DragState = { kind: 'start', secIdx: i, linkedIdx };
+          const drag: DragState = {
+            kind: 'start',
+            secIdx: i,
+            linkedIdx,
+            slotStart: sl.slotStart,
+            slotEnd: sl.slotEnd,
+            totalDur: dispDur,
+          };
           setDragging(drag);
           applyDragAtOsdX(osd.x, drag);
           return;
         }
         if (distE <= hitW) {
           const nxt = sections[i + 1];
-          const linkedIdx = nxt && Math.abs(nxt.startTime - s.endTime) < 0.02 ? i + 1 : null;
+          const linkedIdx =
+            nxt &&
+            (nxt.srcIdx ?? 1) === (s.srcIdx ?? 1) &&
+            Math.abs(nxt.startTime - s.endTime) < 0.02
+              ? i + 1
+              : null;
           setActiveIdx(i);
-          const drag: DragState = { kind: 'end', secIdx: i, linkedIdx };
+          const drag: DragState = {
+            kind: 'end',
+            secIdx: i,
+            linkedIdx,
+            slotStart: sl.slotStart,
+            slotEnd: sl.slotEnd,
+            totalDur: dispDur,
+          };
           setDragging(drag);
           applyDragAtOsdX(osd.x, drag);
           return;
@@ -910,19 +1384,26 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       }
     }
 
-    // 4. Playhead shaft or section body -> select section & immediately allow drag-to-scrub
+    // 4. Section body -> click seeks & selects; horizontal drag rearranges section order
     if (
       osd.x >= L.trackX - 4 &&
       osd.x <= L.trackX + L.trackW + 4 &&
       osd.y >= L.timelineY &&
       osd.y <= L.timelineY + L.timelineH + 4
     ) {
-      const rawT = xToTime(osd.x);
-      const hit = findSectionAt(rawT);
-      if (hit) setActiveIdx(hit.idx);
-      const drag: DragState = { kind: 'scrub' };
-      setDragging(drag);
-      applyDragAtOsdX(osd.x, drag);
+      const rawTl = xToTime(osd.x, dispDur);
+      const mapped = timelineToSource(rawTl);
+      if (mapped) {
+        const sl = slots[mapped.idx];
+        const ghostW = sl ? timeToX(sl.slotEnd, dispDur) - timeToX(sl.slotStart, dispDur) : 70;
+        setActiveIdx(mapped.idx);
+        setDragging({
+          kind: 'dragPending',
+          secIdx: mapped.idx,
+          startX: osd.x,
+          ghostW,
+        });
+      }
     }
   };
 
@@ -939,21 +1420,84 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   const handleLoadLocalVideo = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    e.target.value = '';
     const url = URL.createObjectURL(file);
-    setVideoUrl(url);
-    setFilename(file.name);
-    setPaused(false);
+    sources.forEach((s) => {
+      if (s.url) URL.revokeObjectURL(s.url);
+    });
+    const probeVid = document.createElement('video');
+    probeVid.preload = 'metadata';
+    probeVid.src = url;
+    probeVid.onloadedmetadata = () => {
+      const d = Number.isFinite(probeVid.duration) && probeVid.duration > 0 ? probeVid.duration : DEFAULT_DURATION;
+      const w = probeVid.videoWidth || 1920;
+      const h = probeVid.videoHeight || 1080;
+      setSources([
+        {
+          id: 1,
+          filename: file.name,
+          duration: d,
+          width: w,
+          height: h,
+          fps: 30,
+          url,
+          keyframes: generateDemoKeyframes(d),
+          audioTracks: DEMO_AUDIO_TRACKS.slice(0, 1),
+        },
+      ]);
+      setSections([{ id: 1, srcIdx: 1, startTime: 0, endTime: d, speed: 1.0, excluded: false }]);
+      nextIdRef.current = 2;
+      setActiveIdx(0);
+      setActiveSrcIdx(1);
+      setTimePos(0);
+      setPaused(false);
+    };
   };
 
-  const handleVideoMetadata = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    const d = e.currentTarget.duration;
-    if (Number.isFinite(d) && d > 0) {
-      setDuration(d);
-      setKeyframes(generateDemoKeyframes(d));
-      resetSections(d);
-      setTimePos(0);
-    }
+  const handleCombineLocalVideo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    const url = URL.createObjectURL(file);
+    const probeVid = document.createElement('video');
+    probeVid.preload = 'metadata';
+    probeVid.src = url;
+    probeVid.onloadedmetadata = () => {
+      const d = Number.isFinite(probeVid.duration) && probeVid.duration > 0 ? probeVid.duration : 15;
+      const w = probeVid.videoWidth || 1280;
+      const h = probeVid.videoHeight || 720;
+      setSources((prev) => {
+        const newId = prev.length + 1;
+        const added: VideoSource = {
+          id: newId,
+          filename: file.name,
+          duration: d,
+          width: w,
+          height: h,
+          fps: 30,
+          url,
+          keyframes: generateDemoKeyframes(d),
+          audioTracks: DEMO_AUDIO_TRACKS.slice(0, 1),
+        };
+        const newSec: Section = {
+          id: nextIdRef.current++,
+          srcIdx: newId,
+          startTime: 0,
+          endTime: d,
+          speed: 1.0,
+          excluded: false,
+        };
+        setSections((prevSecs) => {
+          const next = [...prevSecs, newSec];
+          setActiveIdx(next.length - 1);
+          return next;
+        });
+        setActiveSrcIdx(newId);
+        pendingVideoSeekRef.current = 0;
+        setTimePos(0);
+        return [...prev, added];
+      });
+    };
   };
 
   const handleCopyCmd = () => {
@@ -963,7 +1507,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   };
 
   const hoverInfo = useMemo(() => {
-    if (!hoverOsd) return null;
+    if (!hoverOsd || dispDur <= 0) return null;
     if (
       hoverOsd.x < L.trackX ||
       hoverOsd.x > L.trackX + L.trackW ||
@@ -972,16 +1516,37 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     ) {
       return null;
     }
-    const rawT = xToTime(hoverOsd.x);
-    const snap = findNearestKeyframe(rawT, keyframes, snapKeyframes, config.snapThresholdSec);
-    const hit = findSectionAt(snap.time);
+    const rawTl = xToTime(hoverOsd.x, dispDur);
+    const mapped = timelineToSource(rawTl);
+    const sObj = mapped ? sources[(mapped.srcIdx ?? 1) - 1] ?? currentSource : currentSource;
+    const snap = findNearestKeyframe(
+      mapped ? mapped.srcTime : rawTl,
+      sObj.keyframes,
+      snapKeyframes,
+      config.snapThresholdSec
+    );
     return {
       x: hoverOsd.x,
       time: snap.time,
       snapped: snap.snapped,
-      secNum: hit ? hit.idx + 1 : null,
+      secNum: mapped ? mapped.idx + 1 : null,
+      srcIdx: mapped ? mapped.srcIdx : 1,
     };
-  }, [hoverOsd, L.trackX, L.trackW, L.rulerY, L.timelineY, L.timelineH, xToTime, keyframes, snapKeyframes, config.snapThresholdSec, findSectionAt]);
+  }, [
+    hoverOsd,
+    dispDur,
+    L.trackX,
+    L.trackW,
+    L.rulerY,
+    L.timelineY,
+    L.timelineH,
+    xToTime,
+    timelineToSource,
+    sources,
+    currentSource,
+    snapKeyframes,
+    config.snapThresholdSec,
+  ]);
 
   const selectedAudioObj =
     DEMO_AUDIO_TRACKS.find((t) => t.id === selectedAid) ?? DEMO_AUDIO_TRACKS[0];
@@ -1019,19 +1584,22 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
     if (L.tier === 'full' || L.tier === 'compact') {
       const row1: FlexButtonItem[] = [
-        { id: 'play', label: paused ? 'Play' : 'Pause', weight: full ? 1.25 : 1.2, onClick: () => setPaused((p) => !p) },
-        { id: 'step_back', label: '-1f', weight: 0.72, onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
-        { id: 'step_fwd', label: '+1f', weight: 0.72, onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
-        { id: 'prev_sec', label: full ? '< Sec' : '<', weight: full ? 0.95 : 0.7, disabled: safeActiveIdx <= 0, onClick: () => { const i = clamp(safeActiveIdx - 1, 0, sections.length - 1); setActiveIdx(i); seekTo(sections[i].startTime); } },
-        { id: 'next_sec', label: full ? 'Sec >' : '>', weight: full ? 0.95 : 0.7, disabled: safeActiveIdx >= sections.length - 1, onClick: () => { const i = clamp(safeActiveIdx + 1, 0, sections.length - 1); setActiveIdx(i); seekTo(sections[i].startTime); } },
-        { id: 'loop', label: full ? (loopActive ? 'Loop: ON' : 'Loop: OFF') : 'Loop', weight: full ? 1.4 : 1.1, active: loopActive, onClick: () => setLoopActive((v) => !v) },
-        { id: 'split', label: full ? `Split (${config.splitKey})` : 'Split', weight: full ? 1.35 : 1.15, onClick: splitAtPlayhead },
-        { id: 'set_in', label: full ? `In ${config.setStartKey}` : config.setStartKey, weight: full ? 0.95 : 0.65, onClick: () => setActiveBoundary('start') },
-        { id: 'set_out', label: full ? `Out ${config.setEndKey}` : config.setEndKey, weight: full ? 1.0 : 0.65, onClick: () => setActiveBoundary('end') },
-        { id: 'exclude', label: isExcluded ? (full ? 'Restore' : 'Keep') : (full ? 'Cut/Drop' : 'Cut'), weight: full ? 1.4 : 1.05, variant: isExcluded ? 'success' : 'danger', onClick: toggleExcludeActive },
-        { id: 'snap', label: full ? (snapKeyframes ? 'Snap KF: ON' : 'Snap KF: OFF') : 'KF', weight: full ? 1.65 : 0.85, active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
-        { id: 'skip_cuts', label: full ? (skipExcluded ? 'Skip Cuts: ON' : 'Skip Cuts: OFF') : 'Skip', weight: full ? 1.75 : 1.05, active: skipExcluded, onClick: () => setSkipExcluded((v) => !v) },
-        { id: 'reset', label: full ? 'Reset' : 'Rst', weight: full ? 1.1 : 0.85, onClick: () => resetSections(duration) },
+        { id: 'play', label: paused ? 'Play' : 'Pause', weight: full ? 1.15 : 1.1, onClick: () => setPaused((p) => !p) },
+        { id: 'step_back', label: '-1f', weight: 0.65, onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
+        { id: 'step_fwd', label: '+1f', weight: 0.65, onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
+        { id: 'prev_sec', label: full ? '< Sec' : '<', weight: full ? 0.85 : 0.65, disabled: safeActiveIdx <= 0, onClick: () => { const i = clamp(safeActiveIdx - 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
+        { id: 'next_sec', label: full ? 'Sec >' : '>', weight: full ? 0.85 : 0.65, disabled: safeActiveIdx >= sections.length - 1, onClick: () => { const i = clamp(safeActiveIdx + 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
+        { id: 'move_left', label: full ? '< Mv' : '<Mv', weight: 0.78, disabled: sections.length <= 1 || safeActiveIdx <= 0, onClick: () => shiftActiveSection(-1) },
+        { id: 'move_right', label: full ? 'Mv >' : 'Mv>', weight: 0.78, disabled: sections.length <= 1 || safeActiveIdx >= sections.length - 1, onClick: () => shiftActiveSection(1) },
+        { id: 'split', label: full ? `Split (${config.splitKey})` : 'Split', weight: full ? 1.2 : 1.05, onClick: splitAtPlayhead },
+        { id: 'set_in', label: full ? `In ${config.setStartKey}` : config.setStartKey, weight: full ? 0.8 : 0.6, onClick: () => setActiveBoundary('start') },
+        { id: 'set_out', label: full ? `Out ${config.setEndKey}` : config.setEndKey, weight: full ? 0.85 : 0.6, onClick: () => setActiveBoundary('end') },
+        { id: 'exclude', label: isExcluded ? (full ? 'Restore' : 'Keep') : (full ? 'Cut/Drop' : 'Cut'), weight: full ? 1.25 : 0.95, variant: isExcluded ? 'success' : 'danger', onClick: toggleExcludeActive },
+        { id: 'join_vid', label: full ? `+ Vid (${config.joinKey})` : '+Vid', weight: full ? 1.25 : 0.95, active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
+        { id: 'loop', label: full ? (loopActive ? 'Loop: ON' : 'Loop: OFF') : 'Loop', weight: full ? 1.25 : 0.95, active: loopActive, onClick: () => setLoopActive((v) => !v) },
+        { id: 'snap', label: full ? (snapKeyframes ? 'Snap KF: ON' : 'Snap KF: OFF') : 'KF', weight: full ? 1.4 : 0.75, active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
+        { id: 'skip_cuts', label: full ? (skipExcluded ? 'Skip: ON' : 'Skip: OFF') : 'Skip', weight: full ? 1.3 : 0.85, active: skipExcluded, onClick: () => setSkipExcluded((v) => !v) },
+        { id: 'reset', label: full ? 'Reset' : 'Rst', weight: full ? 0.95 : 0.75, onClick: () => resetSections(primarySource.duration) },
       ];
 
       const row2: FlexButtonItem[] = [
@@ -1060,27 +1628,27 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     }
 
     const rowA: FlexButtonItem[] = [
-      { id: 'play', label: paused ? 'Play' : 'Pause', weight: 1.4, onClick: () => setPaused((p) => !p) },
-      { id: 'step_back', label: '-1f', weight: 0.9, onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
-      { id: 'step_fwd', label: '+1f', weight: 0.9, onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
-      { id: 'prev_sec', label: '<', weight: 0.8, disabled: safeActiveIdx <= 0, onClick: () => { const i = clamp(safeActiveIdx - 1, 0, sections.length - 1); setActiveIdx(i); seekTo(sections[i].startTime); } },
-      { id: 'next_sec', label: '>', weight: 0.8, disabled: safeActiveIdx >= sections.length - 1, onClick: () => { const i = clamp(safeActiveIdx + 1, 0, sections.length - 1); setActiveIdx(i); seekTo(sections[i].startTime); } },
-      { id: 'split', label: 'Split', weight: 1.3, onClick: splitAtPlayhead },
-      { id: 'set_in', label: config.setStartKey, weight: 0.75, onClick: () => setActiveBoundary('start') },
-      { id: 'set_out', label: config.setEndKey, weight: 0.75, onClick: () => setActiveBoundary('end') },
+      { id: 'play', label: paused ? 'Play' : 'Pause', weight: 1.3, onClick: () => setPaused((p) => !p) },
+      { id: 'step_back', label: '-1f', weight: 0.8, onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
+      { id: 'step_fwd', label: '+1f', weight: 0.8, onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
+      { id: 'move_left', label: '<Mv', weight: 0.85, disabled: sections.length <= 1 || safeActiveIdx <= 0, onClick: () => shiftActiveSection(-1) },
+      { id: 'move_right', label: 'Mv>', weight: 0.85, disabled: sections.length <= 1 || safeActiveIdx >= sections.length - 1, onClick: () => shiftActiveSection(1) },
+      { id: 'split', label: 'Split', weight: 1.15, onClick: splitAtPlayhead },
+      { id: 'set_in', label: config.setStartKey, weight: 0.65, onClick: () => setActiveBoundary('start') },
+      { id: 'set_out', label: config.setEndKey, weight: 0.65, onClick: () => setActiveBoundary('end') },
     ];
 
     const rowB: FlexButtonItem[] = [
-      { id: 'exclude', label: isExcluded ? 'Keep' : 'Cut', weight: 1.15, variant: isExcluded ? 'success' : 'danger', onClick: toggleExcludeActive },
-      { id: 'loop', label: 'Loop', weight: 1.05, active: loopActive, onClick: () => setLoopActive((v) => !v) },
-      { id: 'snap', label: 'KF', weight: 0.85, active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
-      { id: 'skip_cuts', label: 'Skip', weight: 1.0, active: skipExcluded, onClick: () => setSkipExcluded((v) => !v) },
-      { id: 'spd_minus', label: '-', weight: 0.7, disabled: !activeSection || curSpd <= 0.25, onClick: () => activeSection && setActiveSpeed(curSpd - config.speedStep) },
-      { id: 'spd_plus', label: '+', weight: 0.7, disabled: !activeSection || curSpd >= 8.0, onClick: () => activeSection && setActiveSpeed(curSpd + config.speedStep) },
+      { id: 'exclude', label: isExcluded ? 'Keep' : 'Cut', weight: 1.0, variant: isExcluded ? 'success' : 'danger', onClick: toggleExcludeActive },
+      { id: 'join_vid', label: '+Vid', weight: 1.0, active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
+      { id: 'loop', label: 'Loop', weight: 0.9, active: loopActive, onClick: () => setLoopActive((v) => !v) },
+      { id: 'snap', label: 'KF', weight: 0.75, active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
+      { id: 'spd_minus', label: '-', weight: 0.65, disabled: !activeSection || curSpd <= 0.25, onClick: () => activeSection && setActiveSpeed(curSpd - config.speedStep) },
+      { id: 'spd_plus', label: '+', weight: 0.65, disabled: !activeSection || curSpd >= 8.0, onClick: () => activeSection && setActiveSpeed(curSpd + config.speedStep) },
       ...[0.5, 1.0, 2.0].map((preset, i) => ({
         id: `spd_m_${i}`,
         label: formatSpeed(preset),
-        weight: 0.95,
+        weight: 0.9,
         active: !!activeSection && Math.abs(curSpd - preset) < 0.005,
         onClick: () => setActiveSpeed(preset),
       })),
@@ -1089,7 +1657,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     const rowC: FlexButtonItem[] = [
       { id: 'audio_cycle', label: `A:#${selectedAudioObj.id}`, weight: 1.0, onClick: cycleAudioTrack },
       { id: 'mute', label: 'Mute', weight: 0.95, variant: muteAudio ? 'danger' : 'default', onClick: () => setMuteAudio((v) => !v) },
-      { id: 'reset', label: 'Rst', weight: 0.75, onClick: () => resetSections(duration) },
+      { id: 'reset', label: 'Rst', weight: 0.75, onClick: () => resetSections(primarySource.duration) },
       makeExportBtn(`Export (${exportModeShort})`, 2.15),
       { id: 'preview_out', label: 'ffplay', weight: 1.0, disabled: !lastExportPath, onClick: previewLastExport },
       { id: 'theme', label: 'Clr', weight: 0.7, onClick: onCycleTheme },
@@ -1109,6 +1677,10 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     timePos,
     safeActiveIdx,
     sections,
+    multiClips,
+    hasAnyLocalVideo,
+    addDemoClip,
+    shiftActiveSection,
     loopActive,
     config,
     splitAtPlayhead,
@@ -1117,7 +1689,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     snapKeyframes,
     skipExcluded,
     resetSections,
-    duration,
+    primarySource.duration,
     speedPresets,
     selectedAudioObj,
     cycleAudioTrack,
@@ -1143,48 +1715,51 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     if (!activeSection) return 'No media loaded';
     const orig = Math.max(0, activeSection.endTime - activeSection.startTime);
     const adj = orig / activeSection.speed;
+    const clipTag = multiClips ? `Clip ${activeSection.srcIdx ?? 1} · ` : '';
+    const clipTagShort = multiClips ? `V${activeSection.srcIdx ?? 1}·` : '';
     if (L.tier === 'full') {
-      return `Section ${safeActiveIdx + 1}/${sections.length} [${
+      return `${clipTag}Section ${safeActiveIdx + 1}/${sections.length} [${
         activeSection.excluded ? 'DROPPED' : 'KEPT'
       }]   Start ${formatTime(activeSection.startTime)}   End ${formatTime(
         activeSection.endTime
       )}   Orig ${formatTime(orig)}   Adj ${formatTime(adj)}   ${formatSpeed(activeSection.speed)}`;
     }
     if (L.tier === 'compact') {
-      return `#${safeActiveIdx + 1}/${sections.length} [${
+      return `${clipTagShort}#${safeActiveIdx + 1}/${sections.length} [${
         activeSection.excluded ? 'CUT' : 'KEPT'
       }] ${formatTime(activeSection.startTime)}-${formatTime(
         activeSection.endTime
       )} · ${formatSpeed(activeSection.speed)} (${formatTimeShort(adj)})`;
     }
     return L.trackW < 380
-      ? `#${safeActiveIdx + 1}/${sections.length} ${
+      ? `${clipTagShort}#${safeActiveIdx + 1}/${sections.length} ${
           activeSection.excluded ? 'CUT' : 'KEPT'
         } ${formatTimeShort(activeSection.startTime)}-${formatTimeShort(
           activeSection.endTime
         )} ${formatSpeed(activeSection.speed)}`
-      : `#${safeActiveIdx + 1}/${sections.length} [${
+      : `${clipTagShort}#${safeActiveIdx + 1}/${sections.length} [${
           activeSection.excluded ? 'CUT' : 'KEPT'
         }] ${formatTimeShort(activeSection.startTime)}-${formatTimeShort(
           activeSection.endTime
         )} · ${formatSpeed(activeSection.speed)}`;
-  }, [activeSection, L.tier, L.trackW, safeActiveIdx, sections.length]);
+  }, [activeSection, L.tier, L.trackW, safeActiveIdx, sections.length, multiClips]);
 
   const infoRightText = useMemo(() => {
+    const srcTag = multiClips ? `${sources.length} Clips · ` : '';
     if (L.tier === 'full') {
-      return `${keyframes.length} KF  ·  ${exportPlan.keptCount}/${sections.length} Kept  ·  Out ${formatTime(
+      return `${srcTag}${totalKeyframesCount} KF  ·  ${exportPlan.keptCount}/${sections.length} Kept  ·  Out ${formatTime(
         exportPlan.estimatedDuration
       )}  ·  ${exportPlan.mode}`;
     }
     if (L.tier === 'compact') {
-      return `${exportPlan.keptCount}/${sections.length} Kept · Out ${formatTime(
+      return `${srcTag}${exportPlan.keptCount}/${sections.length} Kept · Out ${formatTime(
         exportPlan.estimatedDuration
       )} · ${exportModeShort}`;
     }
     return L.trackW < 380
       ? `Out ${formatTimeShort(exportPlan.estimatedDuration)}`
       : `Out ${formatTimeShort(exportPlan.estimatedDuration)} · ${exportModeShort}`;
-  }, [L.tier, L.trackW, keyframes.length, exportPlan, sections.length, exportModeShort]);
+  }, [L.tier, L.trackW, totalKeyframesCount, exportPlan, sections.length, exportModeShort, multiClips, sources.length]);
 
   // Responsive badge geometry
   const badgeMargin = L.canvasW < 560 ? 8 : 16;
@@ -1196,78 +1771,199 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   return (
     <div className="space-y-6">
       {/* Workspace Utility Strip + Simulated mpv Window Size Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3 text-sm text-[var(--studio-muted)]">
-          <span className="font-medium text-[var(--studio-text-strong)]">{filename}</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums text-xs">
-            OSD {winPreset.w}×{winPreset.h} ({L.tier} tier · {palette.label})
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Interactive Window Size Tester */}
-          <div className="flex items-center gap-1 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] p-0.5">
-            {WINDOW_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => setWinPresetId(preset.id)}
-                className={`rounded px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
-                  winPreset.id === preset.id
-                    ? 'bg-[var(--studio-accent)] font-semibold text-[var(--studio-accent-fg)]'
-                    : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3 text-sm text-[var(--studio-muted)]">
+            {primarySource.url ? (
+              <span className="font-medium text-[var(--studio-text-strong)]">{filename}</span>
+            ) : (
+              <label className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1">
+                <span className="text-[11px] uppercase tracking-wider text-[var(--studio-muted)]">
+                  Format
+                </span>
+                <select
+                  aria-label="Sample input video format"
+                  value={filename}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setSources((prev) =>
+                      prev.map((s, idx) => (idx === 0 ? { ...s, filename: nextName } : s))
+                    );
+                  }}
+                  className="bg-transparent font-mono text-xs font-semibold text-[var(--studio-text-strong)] focus:outline-none cursor-pointer"
+                >
+                  {DEMO_FORMAT_SAMPLES.map((sample) => (
+                    <option
+                      key={sample}
+                      value={sample}
+                      style={{
+                        backgroundColor: palette.webSurface,
+                        color: palette.webText,
+                      }}
+                    >
+                      {sample}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-xs">
+              OSD {winPreset.w}×{winPreset.h} ({L.tier} tier · {palette.label})
+            </span>
           </div>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="video/*"
-            onChange={handleLoadLocalVideo}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:bg-[var(--studio-surface-2)] whitespace-nowrap shrink-0"
-          >
-            <Upload className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
-            Load Video
-          </button>
-          {videoUrl && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Interactive Window Size Tester */}
+            <div className="flex items-center gap-1 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] p-0.5">
+              {WINDOW_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setWinPresetId(preset.id)}
+                  className={`rounded px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                    winPreset.id === preset.id
+                      ? 'bg-[var(--studio-accent)] font-semibold text-[var(--studio-accent-fg)]'
+                      : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="video/*"
+              onChange={handleLoadLocalVideo}
+              className="hidden"
+            />
+            <input
+              ref={combineInputRef}
+              type="file"
+              accept="video/*"
+              onChange={handleCombineLocalVideo}
+              className="hidden"
+            />
             <button
               type="button"
-              onClick={() => {
-                URL.revokeObjectURL(videoUrl);
-                setVideoUrl(null);
-                setFilename('studio_capture_4k.mkv');
-                setDuration(DEFAULT_DURATION);
-                setKeyframes(generateDemoKeyframes(DEFAULT_DURATION));
-                resetSections(DEFAULT_DURATION);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:text-[var(--studio-text)] whitespace-nowrap shrink-0"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:bg-[var(--studio-surface-2)] whitespace-nowrap shrink-0"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Demo
+              <Upload className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+              Load Video
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setEditorActive((v) => !v)}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              editorActive
-                ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)]'
-                : 'border border-[var(--studio-border)] bg-[var(--studio-surface)] text-[var(--studio-text)] hover:bg-[var(--studio-surface-2)]'
-            }`}
-          >
-            {editorActive ? `Hide OSD (${config.toggleKey})` : `Open OSD (${config.toggleKey})`}
-          </button>
+            <button
+              type="button"
+              onClick={() => combineInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-accent)] whitespace-nowrap shrink-0"
+              title="Add a local second video file to combine onto the timeline"
+            >
+              <Plus className="h-3.5 w-3.5 text-[var(--studio-accent)]" />
+              + Video {sources.length + 1}
+            </button>
+            <button
+              type="button"
+              onClick={addDemoClip}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-accent)] whitespace-nowrap shrink-0"
+              title="Append a sample clip right away to test multi-video combine and drag-reordering"
+            >
+              <Plus className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+              Demo Clip {sources.length + 1}
+            </button>
+            {(hasAnyLocalVideo || multiClips) && (
+              <button
+                type="button"
+                onClick={() => {
+                  sources.forEach((s) => {
+                    if (s.url) URL.revokeObjectURL(s.url);
+                  });
+                  setSources([
+                    {
+                      id: 1,
+                      filename: 'studio_capture_4k.mkv',
+                      duration: DEFAULT_DURATION,
+                      width: 1920,
+                      height: 1080,
+                      fps: 30,
+                      url: null,
+                      keyframes: generateDemoKeyframes(DEFAULT_DURATION),
+                      audioTracks: DEMO_AUDIO_TRACKS,
+                    },
+                  ]);
+                  setSections([
+                    { id: 1, srcIdx: 1, startTime: 0, endTime: 12.5, speed: 1.0, excluded: false },
+                    { id: 2, srcIdx: 1, startTime: 12.5, endTime: 25.0, speed: 2.0, excluded: false },
+                    { id: 3, srcIdx: 1, startTime: 25.0, endTime: 37.5, speed: 1.0, excluded: true },
+                    { id: 4, srcIdx: 1, startTime: 37.5, endTime: 60.0, speed: 0.5, excluded: false },
+                  ]);
+                  nextIdRef.current = 5;
+                  setActiveIdx(1);
+                  setActiveSrcIdx(1);
+                  setTimePos(14.5);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:text-[var(--studio-text)] whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Demo
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditorActive((v) => !v)}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                editorActive
+                  ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)]'
+                  : 'border border-[var(--studio-border)] bg-[var(--studio-surface)] text-[var(--studio-text)] hover:bg-[var(--studio-surface-2)]'
+              }`}
+            >
+              {editorActive ? `Hide OSD (${config.toggleKey})` : `Open OSD (${config.toggleKey})`}
+            </button>
+          </div>
         </div>
+
+        {/* Combined Clips Strip (only shown when 2+ clips are combined) */}
+        {multiClips && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-2 text-xs">
+            <span className="font-medium text-[var(--studio-muted)]">Combined Inputs:</span>
+            {sources.map((src) => (
+              <div
+                key={src.id}
+                className={`inline-flex items-center gap-2 rounded border px-2 py-1 font-mono ${
+                  src.id === activeSrcIdx
+                    ? 'border-[var(--studio-accent)] bg-[var(--studio-surface-2)] text-[var(--studio-text-strong)]'
+                    : 'border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-muted)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => seekTo(0, src.id)}
+                  className="inline-flex items-center gap-1.5 text-left hover:text-[var(--studio-text-strong)]"
+                >
+                  <span className="font-semibold text-[var(--studio-accent)]">V{src.id}</span>
+                  <span>{src.filename}</span>
+                  <span className="opacity-70">
+                    ({formatTimeShort(src.duration)} · {src.width}×{src.height})
+                  </span>
+                </button>
+                {src.id > 1 && (
+                  <button
+                    type="button"
+                    aria-label={`Remove combined clip ${src.filename}`}
+                    onClick={() => removeCombinedSource(src.id)}
+                    className="rounded p-0.5 text-[var(--studio-muted)] hover:text-rose-400"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+            <span className="ml-auto text-[11px] text-[var(--studio-muted)]">
+              Drag any timeline block left/right to rearrange clip & section order
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Simulated mpv Window Stage (renders at exact chosen window aspect ratio & size) */}
@@ -1281,11 +1977,11 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
           }}
           className="relative overflow-hidden rounded-md border border-[var(--studio-border)] bg-[#080A0F] select-none shadow-lg"
         >
-          {videoUrl ? (
+          {currentSource.url ? (
             <video
+              key={currentSource.id}
               ref={videoRef}
-              src={videoUrl}
-              onLoadedMetadata={handleVideoMetadata}
+              src={currentSource.url}
               playsInline
               className="h-full w-full object-contain bg-black"
             />
@@ -1439,8 +2135,8 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                   const anchor = i === 0 ? 'start' : i === ticks ? 'end' : 'middle';
                   const lbl =
                     L.tier === 'mini'
-                      ? formatTimeShort(frac * duration)
-                      : formatTime(frac * duration);
+                      ? formatTimeShort(frac * dispDur)
+                      : formatTime(frac * dispDur);
                   return (
                     <g key={i} className="pointer-events-none">
                       <line
@@ -1467,7 +2163,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                 });
               })()}
 
-              {/* Row 3: Multi-Section Timeline Track */}
+              {/* Row 3: Arranged Multi-Section Timeline Track */}
               <rect
                 x={L.trackX}
                 y={L.timelineY}
@@ -1479,225 +2175,323 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                 strokeWidth={1}
               />
 
-              {sections.map((sec, idx) => {
-                const sx = timeToX(sec.startTime);
-                const ex = timeToX(sec.endTime);
-                const sw = Math.max(4, ex - sx);
-                const isActive = idx === safeActiveIdx;
-
-                let fill = palette.osdSegNormal;
-                if (sec.excluded) fill = palette.osdSegExcluded;
-                else if (sec.speed > 1.005) fill = palette.osdSegFast;
-                else if (sec.speed < 0.995) fill = palette.osdSegSlow;
-
-                const badge = sec.excluded ? 'CUT' : formatSpeed(sec.speed);
-                const gripPad = Math.max(6, Math.floor(L.timelineH * 0.24));
-                const r = Math.min(3, Math.floor(sw / 2));
-
-                return (
-                  <g key={sec.id}>
-                    <rect
-                      x={sx}
-                      y={L.timelineY + 2}
-                      width={sw}
-                      height={L.timelineH - 4}
-                      rx={r}
-                      fill={fill}
-                      fillOpacity={sec.excluded ? 0.72 : 0.9}
-                      stroke={isActive ? palette.osdActiveBorder : palette.osdPanelBg}
-                      strokeWidth={isActive ? 2 : 1}
-                      className="cursor-pointer"
-                    />
-                    {sec.excluded && (
-                      <rect
-                        x={sx}
-                        y={L.timelineY + 2}
-                        width={sw}
-                        height={L.timelineH - 4}
-                        rx={r}
-                        fill="url(#excludedHatch)"
-                        className="pointer-events-none"
-                      />
-                    )}
-                    {sw >= 14 && L.timelineH >= 24 && (
-                      <>
-                        <rect
-                          x={sx + 2}
-                          y={L.timelineY + gripPad}
-                          width={3}
-                          height={L.timelineH - gripPad * 2}
-                          rx={1}
-                          fill={isActive ? palette.osdActiveBorder : palette.osdTextMuted}
-                          fillOpacity={isActive ? 0.95 : 0.45}
-                          className="cursor-ew-resize"
-                        />
-                        <rect
-                          x={ex - 5}
-                          y={L.timelineY + gripPad}
-                          width={3}
-                          height={L.timelineH - gripPad * 2}
-                          rx={1}
-                          fill={isActive ? palette.osdActiveBorder : palette.osdTextMuted}
-                          fillOpacity={isActive ? 0.95 : 0.45}
-                          className="cursor-ew-resize"
-                        />
-                      </>
-                    )}
-                    {sw >= 74 && L.timelineH >= 40 ? (
-                      <g className="pointer-events-none">
-                        <text
-                          x={sx + sw / 2}
-                          y={L.timelineY + L.timelineH / 2 - 2}
-                          textAnchor="middle"
-                          fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
-                          fontSize={L.tier === 'full' ? 13 : 12}
-                          fontWeight={700}
-                          fontFamily="JetBrains Mono, monospace"
-                        >
-                          {`#${idx + 1} ${badge}`}
-                        </text>
-                        <text
-                          x={sx + sw / 2}
-                          y={L.timelineY + L.timelineH / 2 + 13}
-                          textAnchor="middle"
-                          fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
-                          fillOpacity={0.78}
-                          fontSize={10}
-                          fontFamily="JetBrains Mono, monospace"
-                        >
-                          {formatTime((sec.endTime - sec.startTime) / sec.speed)}
-                        </text>
-                      </g>
-                    ) : sw >= 30 ? (
-                      <text
-                        x={sx + sw / 2}
-                        y={L.timelineY + L.timelineH / 2 + 4}
-                        textAnchor="middle"
-                        fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
-                        fontSize={L.tier === 'mini' ? 11 : 12}
-                        fontWeight={700}
-                        fontFamily="JetBrains Mono, monospace"
-                        className="pointer-events-none"
-                      >
-                        {badge}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-
-              {/* Keyframe Ticks */}
-              <g className="pointer-events-none">
-                {keyframes.map((kf, i) => {
-                  const kx = timeToX(kf);
-                  const tickH = Math.min(9, Math.floor(L.timelineH * 0.22));
-                  return (
-                    <g key={i}>
-                      <line
-                        x1={kx}
-                        y1={L.timelineY + 1}
-                        x2={kx}
-                        y2={L.timelineY + 1 + tickH}
-                        stroke={palette.osdKeyframe}
-                        strokeOpacity={0.8}
-                        strokeWidth={1.2}
-                      />
-                      <line
-                        x1={kx}
-                        y1={L.timelineY + L.timelineH - 1 - tickH}
-                        x2={kx}
-                        y2={L.timelineY + L.timelineH - 1}
-                        stroke={palette.osdKeyframe}
-                        strokeOpacity={0.8}
-                        strokeWidth={1.2}
-                      />
-                    </g>
-                  );
-                })}
-              </g>
-
-              {/* Playhead */}
               {(() => {
-                const px = timeToX(timePos);
-                const isScrubbing = dragging?.kind === 'scrub';
-                const phHover =
-                  isScrubbing ||
-                  (hoverOsd !== null &&
-                    Math.abs(hoverOsd.x - px) <= 12 &&
-                    hoverOsd.y >= L.rulerY - 10 &&
-                    hoverOsd.y <= L.timelineY + L.timelineH + 4);
-                const capW = phHover ? 7 : 6;
-                return (
-                  <g className="pointer-events-none">
-                    <line
-                      x1={px}
-                      y1={L.rulerY}
-                      x2={px}
-                      y2={L.timelineY + L.timelineH + 4}
-                      stroke={palette.osdPlayhead}
-                      strokeWidth={phHover ? 3 : 2}
-                    />
-                    <polygon
-                      points={`${px - capW},${L.rulerY - 4} ${px + capW},${L.rulerY - 4} ${
-                        px + capW
-                      },${L.rulerY + 2} ${px},${L.rulerY + 9} ${px - capW},${L.rulerY + 2}`}
-                      fill={palette.osdPlayhead}
-                      stroke={phHover ? palette.osdActiveBorder : palette.osdPanelBg}
-                      strokeWidth={1}
-                    />
-                  </g>
-                );
-              })()}
+                const isReordering = dragging?.kind === 'reorder';
+                const draggedIdx = isReordering ? dragging.secIdx : -1;
 
-              {/* Hover Timestamp Tooltip (floats cleanly above dock) */}
-              {hoverInfo && (
-                <g className="pointer-events-none">
-                  <line
-                    x1={hoverInfo.x}
-                    y1={L.rulerY}
-                    x2={hoverInfo.x}
-                    y2={L.timelineY + L.timelineH}
-                    stroke={palette.osdText}
-                    strokeOpacity={0.45}
-                    strokeWidth={1}
-                  />
-                  {(() => {
-                    const text = `${formatTime(hoverInfo.time, true)}${
-                      hoverInfo.snapped ? ' [KF]' : ''
-                    }${hoverInfo.secNum ? ` · #${hoverInfo.secNum}` : ''}`;
-                    const tipFs = L.tier === 'mini' ? 11 : 12;
-                    const tw = Math.min(L.trackW, Math.max(116, Math.round(text.length * tipFs * 0.64 + 18)));
-                    const th = L.tier === 'mini' ? 20 : 23;
-                    const tx = clamp(hoverInfo.x - tw / 2, L.trackX, L.trackX + L.trackW - tw);
-                    const ty = Math.max(4, L.panelY - th - 5);
-                    return (
-                      <>
-                        <rect
-                          x={tx}
-                          y={ty}
-                          width={tw}
-                          height={th}
-                          rx={4}
-                          fill={palette.osdPanelBg}
-                          stroke={hoverInfo.snapped ? palette.osdKeyframe : palette.osdAccent}
+                return (
+                  <>
+                    {slots.map((sl) => {
+                      const sec = sl.sec;
+                      const idx = sl.idx;
+                      const sx = timeToX(sl.slotStart, dispDur);
+                      const ex = timeToX(sl.slotEnd, dispDur);
+                      const sw = Math.max(4, ex - sx);
+                      const isActive = idx === safeActiveIdx;
+                      const isDragged = isReordering && idx === draggedIdx;
+
+                      let fill = palette.osdSegNormal;
+                      if (sec.excluded) fill = palette.osdSegExcluded;
+                      else if (sec.speed > 1.005) fill = palette.osdSegFast;
+                      else if (sec.speed < 0.995) fill = palette.osdSegSlow;
+
+                      const badge = sec.excluded ? 'CUT' : formatSpeed(sec.speed);
+                      const clipPrefix = multiClips ? `V${sl.srcIdx}·` : '';
+                      const gripPad = Math.max(6, Math.floor(L.timelineH * 0.24));
+                      const r = Math.min(3, Math.floor(sw / 2));
+
+                      return (
+                        <g key={sec.id}>
+                          <rect
+                            x={sx}
+                            y={L.timelineY + 2}
+                            width={sw}
+                            height={L.timelineH - 4}
+                            rx={r}
+                            fill={fill}
+                            fillOpacity={isDragged ? 0.35 : sec.excluded ? 0.72 : 0.9}
+                            stroke={isActive ? palette.osdActiveBorder : palette.osdPanelBg}
+                            strokeWidth={isActive ? 2 : 1}
+                            className={isReordering ? 'cursor-grabbing' : 'cursor-grab'}
+                          />
+                          {sec.excluded && (
+                            <rect
+                              x={sx}
+                              y={L.timelineY + 2}
+                              width={sw}
+                              height={L.timelineH - 4}
+                              rx={r}
+                              fill="url(#excludedHatch)"
+                              className="pointer-events-none"
+                            />
+                          )}
+                          {sw >= 14 && L.timelineH >= 24 && (
+                            <>
+                              <rect
+                                x={sx + 2}
+                                y={L.timelineY + gripPad}
+                                width={3}
+                                height={L.timelineH - gripPad * 2}
+                                rx={1}
+                                fill={isActive ? palette.osdActiveBorder : palette.osdTextMuted}
+                                fillOpacity={isActive ? 0.95 : 0.45}
+                                className="cursor-ew-resize"
+                              />
+                              <rect
+                                x={ex - 5}
+                                y={L.timelineY + gripPad}
+                                width={3}
+                                height={L.timelineH - gripPad * 2}
+                                rx={1}
+                                fill={isActive ? palette.osdActiveBorder : palette.osdTextMuted}
+                                fillOpacity={isActive ? 0.95 : 0.45}
+                                className="cursor-ew-resize"
+                              />
+                            </>
+                          )}
+                          {sw >= 74 && L.timelineH >= 40 ? (
+                            <g className="pointer-events-none">
+                              <text
+                                x={sx + sw / 2}
+                                y={L.timelineY + L.timelineH / 2 - 2}
+                                textAnchor="middle"
+                                fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
+                                fontSize={L.tier === 'full' ? 13 : 12}
+                                fontWeight={700}
+                                fontFamily="JetBrains Mono, monospace"
+                              >
+                                {`${clipPrefix}#${idx + 1} ${badge}`}
+                              </text>
+                              <text
+                                x={sx + sw / 2}
+                                y={L.timelineY + L.timelineH / 2 + 13}
+                                textAnchor="middle"
+                                fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
+                                fillOpacity={0.78}
+                                fontSize={10}
+                                fontFamily="JetBrains Mono, monospace"
+                              >
+                                {formatTime((sec.endTime - sec.startTime) / sec.speed)}
+                              </text>
+                            </g>
+                          ) : sw >= 30 ? (
+                            <text
+                              x={sx + sw / 2}
+                              y={L.timelineY + L.timelineH / 2 + 4}
+                              textAnchor="middle"
+                              fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
+                              fontSize={L.tier === 'mini' ? 11 : 12}
+                              fontWeight={700}
+                              fontFamily="JetBrains Mono, monospace"
+                              className="pointer-events-none"
+                            >
+                              {multiClips && sw >= 48 ? `${clipPrefix}${badge}` : badge}
+                            </text>
+                          ) : null}
+                        </g>
+                      );
+                    })}
+
+                    {/* Keyframe Ticks (mapped through arranged timeline slots) */}
+                    <g className="pointer-events-none">
+                      {slots.map((sl) => {
+                        const sObj = sources[(sl.srcIdx ?? 1) - 1] ?? currentSource;
+                        const kfs = sObj.keyframes;
+                        const tickH = Math.min(9, Math.floor(L.timelineH * 0.22));
+                        return kfs.map((kf, ki) => {
+                          if (kf < sl.sec.startTime || kf > sl.sec.endTime) return null;
+                          const tlKf = sl.slotStart + (kf - sl.sec.startTime);
+                          const kx = timeToX(tlKf, dispDur);
+                          return (
+                            <g key={`${sl.idx}-${ki}`}>
+                              <line
+                                x1={kx}
+                                y1={L.timelineY + 1}
+                                x2={kx}
+                                y2={L.timelineY + 1 + tickH}
+                                stroke={palette.osdKeyframe}
+                                strokeOpacity={0.8}
+                                strokeWidth={1.2}
+                              />
+                              <line
+                                x1={kx}
+                                y1={L.timelineY + L.timelineH - 1 - tickH}
+                                x2={kx}
+                                y2={L.timelineY + L.timelineH - 1}
+                                stroke={palette.osdKeyframe}
+                                strokeOpacity={0.8}
+                                strokeWidth={1.2}
+                              />
+                            </g>
+                          );
+                        });
+                      })}
+                    </g>
+
+                    {/* Drag-to-Reorder drop insertion indicator & floating ghost block */}
+                    {isReordering && dragging.kind === 'reorder' && slots[dragging.dropIdx] && (
+                      <g className="pointer-events-none">
+                        {(() => {
+                          const targetSl = slots[dragging.dropIdx];
+                          const dropX =
+                            dragging.dropIdx > dragging.secIdx
+                              ? timeToX(targetSl.slotEnd, dispDur)
+                              : timeToX(targetSl.slotStart, dispDur);
+                          const ghostW = clamp(
+                            dragging.ghostW || 80,
+                            64,
+                            Math.min(180, L.trackW * 0.4)
+                          );
+                          const ghostX = clamp(
+                            (hoverOsd?.x ?? dropX) - ghostW / 2,
+                            L.trackX,
+                            L.trackX + L.trackW - ghostW
+                          );
+                          return (
+                            <>
+                              <rect
+                                x={dropX - 2}
+                                y={L.timelineY - 4}
+                                width={4}
+                                height={L.timelineH + 8}
+                                rx={1}
+                                fill={palette.osdAccent}
+                                stroke={palette.osdActiveBorder}
+                                strokeWidth={1}
+                              />
+                              <rect
+                                x={ghostX}
+                                y={L.timelineY - 2}
+                                width={ghostW}
+                                height={L.timelineH + 4}
+                                rx={4}
+                                fill={palette.osdAccent}
+                                fillOpacity={0.85}
+                                stroke={palette.osdActiveBorder}
+                                strokeWidth={1.5}
+                              />
+                              <text
+                                x={ghostX + ghostW / 2}
+                                y={L.timelineY + L.timelineH / 2 + 4}
+                                textAnchor="middle"
+                                fill={palette.osdActiveText}
+                                fontSize={11}
+                                fontWeight={700}
+                                fontFamily="JetBrains Mono, monospace"
+                              >
+                                {`#${dragging.secIdx + 1} -> Pos #${dragging.dropIdx + 1}`}
+                              </text>
+                            </>
+                          );
+                        })()}
+                      </g>
+                    )}
+
+                    {/* Playhead mapped onto arranged timeline */}
+                    {dispDur > 0 &&
+                      (() => {
+                        const tlPos = sourceToTimeline(timePos, safeActiveIdx);
+                        const px = timeToX(tlPos, dispDur);
+                        const isScrubbing = dragging?.kind === 'scrub';
+                        const phHover =
+                          isScrubbing ||
+                          (hoverOsd !== null &&
+                            Math.abs(hoverOsd.x - px) <= 12 &&
+                            hoverOsd.y >= L.rulerY - 10 &&
+                            hoverOsd.y <= L.timelineY + L.timelineH + 4);
+                        const capW = phHover ? 7 : 6;
+                        return (
+                          <g className="pointer-events-none">
+                            <line
+                              x1={px}
+                              y1={L.rulerY}
+                              x2={px}
+                              y2={L.timelineY + L.timelineH + 4}
+                              stroke={palette.osdPlayhead}
+                              strokeWidth={phHover ? 3 : 2}
+                            />
+                            <polygon
+                              points={`${px - capW},${L.rulerY - 4} ${px + capW},${L.rulerY - 4} ${
+                                px + capW
+                              },${L.rulerY + 2} ${px},${L.rulerY + 9} ${px - capW},${L.rulerY + 2}`}
+                              fill={palette.osdPlayhead}
+                              stroke={phHover ? palette.osdActiveBorder : palette.osdPanelBg}
+                              strokeWidth={1}
+                            />
+                          </g>
+                        );
+                      })()}
+
+                    {/* Hover Timestamp Tooltip (floats cleanly above dock) */}
+                    {hoverInfo && (
+                      <g className="pointer-events-none">
+                        <line
+                          x1={hoverInfo.x}
+                          y1={L.rulerY}
+                          x2={hoverInfo.x}
+                          y2={L.timelineY + L.timelineH}
+                          stroke={palette.osdText}
+                          strokeOpacity={0.45}
                           strokeWidth={1}
                         />
-                        <text
-                          x={tx + tw / 2}
-                          y={ty + th / 2 + 4}
-                          textAnchor="middle"
-                          fill={hoverInfo.snapped ? palette.osdKeyframe : palette.osdText}
-                          fontSize={tipFs}
-                          fontWeight={600}
-                          fontFamily="JetBrains Mono, monospace"
-                        >
-                          {text}
-                        </text>
-                      </>
-                    );
-                  })()}
-                </g>
-              )}
+                        {(() => {
+                          const text =
+                            isReordering && dragging?.kind === 'reorder'
+                              ? `Drop #${dragging.secIdx + 1} -> Pos #${dragging.dropIdx + 1}`
+                              : `${formatTime(hoverInfo.time, true)}${
+                                  hoverInfo.snapped ? ' [KF]' : ''
+                                }${
+                                  hoverInfo.secNum
+                                    ? ` · ${multiClips ? `V${hoverInfo.srcIdx} ` : ''}#${hoverInfo.secNum}`
+                                    : ''
+                                }`;
+                          const tipFs = L.tier === 'mini' ? 11 : 12;
+                          const tw = Math.min(
+                            L.trackW,
+                            Math.max(122, Math.round(text.length * tipFs * 0.64 + 18))
+                          );
+                          const th = L.tier === 'mini' ? 20 : 23;
+                          const tx = clamp(
+                            hoverInfo.x - tw / 2,
+                            L.trackX,
+                            L.trackX + L.trackW - tw
+                          );
+                          const ty = Math.max(4, L.panelY - th - 5);
+                          return (
+                            <>
+                              <rect
+                                x={tx}
+                                y={ty}
+                                width={tw}
+                                height={th}
+                                rx={4}
+                                fill={palette.osdPanelBg}
+                                stroke={
+                                  hoverInfo.snapped ? palette.osdKeyframe : palette.osdAccent
+                                }
+                                strokeWidth={1}
+                              />
+                              <text
+                                x={tx + tw / 2}
+                                y={ty + th / 2 + 4}
+                                textAnchor="middle"
+                                fill={
+                                  hoverInfo.snapped ? palette.osdKeyframe : palette.osdText
+                                }
+                                fontSize={tipFs}
+                                fontWeight={600}
+                                fontFamily="JetBrains Mono, monospace"
+                              >
+                                {text}
+                              </text>
+                            </>
+                          );
+                        })()}
+                      </g>
+                    )}
+                  </>
+                );
+              })()}
 
               {/* Proportional Flex Button Rows */}
               {buttonRows.map((row, rIdx) => (
@@ -1728,7 +2522,8 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                   canvasH={L.canvasH}
                   config={config}
                   palette={palette}
-                  keyframesCount={keyframes.length}
+                  keyframesCount={totalKeyframesCount}
+                  sourcesCount={sources.length}
                   helpTab={helpTab}
                   onSelectTab={setHelpTab}
                   onCycleTheme={onCycleTheme}
@@ -1751,6 +2546,13 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
               <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
                 Auto-selected mode:{' '}
                 <span className="font-medium text-[var(--studio-accent)]">{exportPlan.mode}</span>
+                <span className="mx-1.5" aria-hidden="true">
+                  ·
+                </span>
+                Container:{' '}
+                <span className="font-mono text-[var(--studio-text-strong)]">
+                  .{exportPlan.sourceExt} → .{exportPlan.outputExt}
+                </span>
                 <span className="mx-1.5" aria-hidden="true">
                   ·
                 </span>
@@ -1809,7 +2611,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             <div>
               <h2 className="text-sm font-semibold text-[var(--studio-text-strong)]">Timeline Sections</h2>
               <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
-                Click any row to select and inspect its speed and boundaries
+                Drag blocks on the timeline or use arrows to arrange playback & export order
               </p>
             </div>
             <Film className="h-4 w-4 text-[var(--studio-muted)] shrink-0" />
@@ -1820,11 +2622,12 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
               <thead>
                 <tr className="border-b border-[var(--studio-border)] text-[var(--studio-muted)]">
                   <th className="px-4 py-2.5 font-medium">#</th>
+                  {multiClips && <th className="px-2 py-2.5 font-medium">Clip</th>}
                   <th className="px-3 py-2.5 font-medium">Range</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Orig</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Speed</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Adj</th>
-                  <th className="px-4 py-2.5 text-right font-medium">State</th>
+                  <th className="px-2 py-2.5 text-right font-medium">Speed</th>
+                  <th className="px-2 py-2.5 text-right font-medium">Adj</th>
+                  <th className="px-3 py-2.5 text-right font-medium">State</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Order</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--studio-border)] font-mono tabular-nums">
@@ -1832,12 +2635,13 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                   const isActive = idx === safeActiveIdx;
                   const orig = Math.max(0, sec.endTime - sec.startTime);
                   const adj = orig / sec.speed;
+                  const clipId = sec.srcIdx ?? 1;
                   return (
                     <tr
                       key={sec.id}
                       onClick={() => {
                         setActiveIdx(idx);
-                        seekTo(sec.startTime);
+                        seekTo(sec.startTime, clipId);
                       }}
                       className={`cursor-pointer transition-colors ${
                         isActive
@@ -1850,14 +2654,16 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                           {idx + 1}
                         </span>
                       </td>
+                      {multiClips && (
+                        <td className="px-2 py-2.5 font-semibold text-[var(--studio-accent)]">
+                          V{clipId}
+                        </td>
+                      )}
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         {formatTime(sec.startTime)}–{formatTime(sec.endTime)}
                       </td>
-                      <td className="px-3 py-2.5 text-right text-[var(--studio-muted)]">
-                        {orig.toFixed(2)}s
-                      </td>
                       <td
-                        className={`px-3 py-2.5 text-right font-semibold ${
+                        className={`px-2 py-2.5 text-right font-semibold ${
                           sec.excluded
                             ? 'text-[var(--studio-muted)]'
                             : sec.speed > 1.005
@@ -1873,11 +2679,11 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                       >
                         {formatSpeed(sec.speed)}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-2 py-2.5 text-right">
                         {sec.excluded ? '—' : `${adj.toFixed(2)}s`}
                       </td>
                       <td
-                        className={`px-4 py-2.5 text-right font-sans text-xs font-medium ${
+                        className={`px-3 py-2.5 text-right font-sans text-xs font-medium ${
                           sec.excluded
                             ? palette.isLight
                               ? 'text-rose-600'
@@ -1888,6 +2694,31 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                         }`}
                       >
                         {sec.excluded ? 'Dropped' : 'Kept'}
+                      </td>
+                      <td
+                        className="px-3 py-2.5 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveSection(idx, idx - 1)}
+                            title="Move earlier"
+                            className="rounded border border-[var(--studio-border)] p-1 text-[var(--studio-muted)] hover:border-[var(--studio-accent)] hover:text-[var(--studio-text)] disabled:opacity-30 disabled:pointer-events-none"
+                          >
+                            <ArrowLeft className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === sections.length - 1}
+                            onClick={() => moveSection(idx, idx + 1)}
+                            title="Move later"
+                            className="rounded border border-[var(--studio-border)] p-1 text-[var(--studio-muted)] hover:border-[var(--studio-accent)] hover:text-[var(--studio-text)] disabled:opacity-30 disabled:pointer-events-none"
+                          >
+                            <ArrowRight className="h-3 w-3" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -2010,6 +2841,7 @@ interface OsdHelpModalProps {
   config: TrimmerConfig;
   palette: ThemePalette;
   keyframesCount: number;
+  sourcesCount: number;
   helpTab: 1 | 2;
   onSelectTab: (tab: 1 | 2) => void;
   onCycleTheme: () => void;
@@ -2022,6 +2854,7 @@ function OsdHelpModal({
   config,
   palette,
   keyframesCount,
+  sourcesCount,
   helpTab,
   onSelectTab,
   onCycleTheme,
@@ -2058,14 +2891,15 @@ function OsdHelpModal({
     [`${config.toggleKey} / Esc`, 'Toggle editor / close help'],
     [`${config.helpKey} / ? / F1`, 'Open or close this help page'],
     [config.themeKey, 'Cycle OSD color theme preset'],
+    [config.joinKey, 'Add / combine another video clip'],
+    [`${config.moveLeftKey} / ->`, 'Move active section earlier / later'],
     [config.splitKey, 'Split section at playhead'],
     [`${config.setStartKey}  /  ${config.setEndKey}`, 'Set section In / Out to playhead'],
     [config.deleteKey, 'Cut (drop) or restore section'],
-    ['SPACE', 'Play / Pause playback'],
+    ['SPACE', 'Play / Pause across arranged clips'],
     ['LEFT / RIGHT', 'Step backward / forward 1 frame'],
     ['UP / DOWN', 'Select previous / next section'],
-    ['k  /  l', 'Keyframe Snap / Loop section'],
-    ['m  /  a', 'Mute audio / Cycle audio track'],
+    ['k  /  l  /  m', 'KF Snap / Loop / Mute audio'],
     [`ENTER / ${config.previewExportKey}`, 'Smart Export / Preview in ffplay'],
   ];
 
@@ -2077,17 +2911,17 @@ function OsdHelpModal({
   const guideEntries: Array<
     { heading: string } | { label: string; text: string }
   > = [
-    { heading: 'MOUSE & TIMELINE' },
-    { label: 'Click section', text: 'Select & drag anywhere to scrub video' },
-    { label: 'Drag edge', text: 'Resize boundary (links adjacent cuts)' },
-    { label: 'Playhead/Wheel', text: 'Drag red cap or scroll wheel (Shift=1f)' },
-    { heading: 'SMART EXPORT & PREVIEW' },
-    { label: 'Lossless Copy', text: 'Single 1.0x cut exports via -c copy' },
-    { label: 'Filtergraph', text: 'Speed != 1.0x or cuts use trim + atempo' },
-    { label: 'Live Preview', text: 'Syncs mpv speed & skips dropped cuts' },
+    { heading: 'MOUSE, ARRANGE & SCRUB' },
+    { label: 'Drag section', text: 'Drag any block left/right to rearrange order' },
+    { label: 'Click / Scrub', text: 'Click section, drag red cap/ruler, or wheel' },
+    { label: 'Drag edge', text: 'Resize In/Out handle (links adjacent cuts)' },
+    { heading: 'COMBINE VIDEOS & SMART EXPORT' },
+    { label: 'Combine (+Vid)', text: 'Press j or drag 2nd video onto mpv playlist' },
+    { label: 'Auto Match', text: 'Normalizes resolution, FPS & silent audio' },
+    { label: 'Lossless Copy', text: 'Single 1.0x cut copies stream (+auto fallback)' },
     { heading: 'PORTABLE TOOLS & STATUS' },
     { label: 'ffmpeg', text: `${binMode} · encoder: ${config.videoEncoder}` },
-    { label: 'ffprobe/play', text: `${binMode} / ${binMode} · ${keyframesCount} keyframes loaded` },
+    { label: 'Clips & KF', text: `${sourcesCount} video clip(s) · ${keyframesCount} KF` },
     { label: 'Output', text: outDesc },
   ];
 

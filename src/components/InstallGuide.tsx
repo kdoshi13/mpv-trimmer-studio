@@ -24,6 +24,7 @@ const PORTABLE_TREE = `mpv-portable/
 ├── register-portable-mpv.bat   (optional: double-click video files)
 └── portable_config/
     ├── mpv.conf
+    ├── input.conf                (disables mouse double-click fullscreen)
     ├── script-opts/
     │   └── trimmer.conf        (optional)
     └── scripts/
@@ -46,7 +47,7 @@ if not exist "%MPV_EXE%" (
 echo Registering portable mpv for double-click video playback (current user)...
 reg add "HKCU\\Software\\Classes\\mpv.portable\\shell\\open\\command" /ve /d "\\"%MPV_EXE%\\" -- \\"%%1\\"" /f >nul
 
-for %%E in (.mp4 .mkv .webm .mov .avi .m4v .ts .flv .wmv) do (
+for %%E in (.mp4 .mkv .webm .mov .avi .m4v .flv .wmv .asf .mpg .mpeg .vob .ts .m2ts .mts .ogv .3gp .mxf .rmvb .wtv .dv .gif .webp) do (
   reg add "HKCU\\Software\\Classes\\%%E\\OpenWithProgids" /v "mpv.portable" /t REG_NONE /d "" /f >nul
 )
 
@@ -222,7 +223,9 @@ export function InstallGuide({ config }: InstallGuideProps) {
     { key: config.setStartKey, scope: 'Editor Open', action: 'Set active section start boundary to current playhead' },
     { key: config.setEndKey, scope: 'Editor Open', action: 'Set active section end boundary to current playhead' },
     { key: config.deleteKey, scope: 'Editor Open', action: 'Toggle Exclude / Restore on the active section' },
-    { key: 'Space', scope: 'Editor Open', action: 'Play / Pause preview' },
+    { key: config.joinKey, scope: 'Editor Open', action: 'Add / combine another video clip onto the timeline (file picker or playlist)' },
+    { key: `${config.moveLeftKey} / ${config.moveRightKey}`, scope: 'Editor Open', action: 'Move active section earlier or later (or drag section horizontally)' },
+    { key: 'Space', scope: 'Editor Open', action: 'Play / Pause preview across combined clips' },
     { key: 'Left / Right', scope: 'Editor Open', action: 'Step backward or forward exactly 1 frame' },
     { key: 'Up / Down', scope: 'Editor Open', action: 'Jump to previous or next timeline section' },
     { key: 'Wheel / Shift+Wheel', scope: 'Editor Open', action: 'Scroll 1s through video, or step 1 frame with Shift' },
@@ -230,11 +233,12 @@ export function InstallGuide({ config }: InstallGuideProps) {
     { key: 'l', scope: 'Editor Open', action: 'Toggle A-B loop across the active section' },
     { key: 'm', scope: 'Editor Open', action: 'Toggle Mute Audio (-an) for preview and export' },
     { key: 'a', scope: 'Editor Open', action: 'Cycle active audio track (aid) for preview and export' },
-    { key: 'Enter', scope: 'Editor Open', action: 'Run asynchronous FFmpeg export (auto Copy vs Filtergraph)' },
+    { key: 'Enter', scope: 'Editor Open', action: 'Run asynchronous FFmpeg export (combines clips & arranged order)' },
     { key: config.previewExportKey, scope: 'Editor Open', action: 'Preview last exported video in portable ffplay' },
     { key: config.themeKey, scope: 'Editor Open', action: 'Cycle OSD color theme (Amber, Cyan, Emerald, Violet, Rose, Light)' },
     { key: `${config.helpKey} / ? / F1`, scope: 'Editor Open', action: 'Open or close the built-in in-OSD Help & Reference page' },
     { key: '1 / 2 / Tab', scope: 'Help Open', action: 'Switch Help tabs on compact or small windows' },
+    { key: 'MBTN_LEFT_DBL', scope: 'Disabled', action: 'Left mouse double-click fullscreen is disabled (press f for fullscreen)' },
     { key: 'Esc', scope: 'Editor Open', action: 'Close Help page first, or close trimmer OSD and restore mpv keybinds' },
   ];
 
@@ -515,6 +519,14 @@ export function InstallGuide({ config }: InstallGuideProps) {
             <li>
               Falls back automatically to system{' '}
               <code className="font-mono text-xs">PATH</code> if run on a non-portable system.
+            </li>
+            <li>
+              Trims virtually any video format by matching codecs to{' '}
+              <code className="font-mono text-xs">mp4/mkv/webm/avi/wmv/ogv/mpg/ts/mxf/gif</code>,
+              normalizing odd dimensions/10-bit pixel formats, and auto-retrying failed stream
+              copies via Filtergraph (remuxing read-only{' '}
+              <code className="font-mono text-xs">rmvb/wtv/bik/dv/h264</code> inputs to{' '}
+              <code className="font-mono text-xs">fallback_format</code>).
             </li>
           </ol>
         </section>

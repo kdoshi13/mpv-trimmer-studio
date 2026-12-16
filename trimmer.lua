@@ -56,6 +56,9 @@ local opts = {
     audio_cycle_key   = "a",
     export_key        = "ENTER",
     preview_export_key = "p",
+    join_key          = "j",
+    move_left_key     = "Alt+LEFT",
+    move_right_key    = "Alt+RIGHT",
     help_key          = "h",
     theme_key         = "c",
 
@@ -73,11 +76,14 @@ local opts = {
     wheel_seek_step          = 1.0,     -- Seconds per mouse-wheel tick when editor is open
     auto_resolve_portable_bins = true,  -- Auto-find ffmpeg/ffprobe/ffplay next to mpv
     preview_after_export     = false,   -- Auto-open exported file in ffplay on success
+    disable_dblclick_fullscreen = true, -- Disable mouse double-click fullscreen toggle (press 'f' instead)
 
     -- Output & FFmpeg encoding
     output_dir        = "",             -- Empty = same directory as source video (supports ~~exe_dir/exports)
     output_suffix     = "_trimmed",
-    output_format     = "",             -- Empty = preserve source extension (fallback: mp4)
+    output_format     = "",             -- Empty = preserve source extension (auto-remuxes read-only formats to fallback_format)
+    fallback_format   = "mp4",          -- Output container when input format is read-only/raw (e.g. rmvb, wtv, bik, dv, h264)
+    export_mode       = "auto",         -- "auto" (Copy 1.0x single cut w/ Filtergraph fallback) | "copy" | "reencode"
     ffmpeg_path       = "ffmpeg",
     ffprobe_path      = "ffprobe",
     ffplay_path       = "ffplay",
@@ -269,7 +275,13 @@ local state = {
     osd_h              = REF_H,
     ui_scale           = 1.0,
 
-    -- Multi-section data
+    -- Multi-source & multi-section data
+    sources            = {},        -- { id, path, filename, duration, width, height, fps, has_video, has_audio, video_ff_index, video_rel_index, audio_tracks, keyframes, kf_probing, kf_cmd, meta_cmd }
+    current_src_idx    = 1,
+    internal_switch    = false,
+    pending_switch_pos = nil,
+    pending_switch_paused = nil,
+
     sections           = {},
     next_section_id    = 1,
     active_section     = 1,
@@ -287,7 +299,10 @@ local state = {
     pre_window_dragging = true,
     last_skip_time      = 0,
 
-    -- Audio & Export
+    -- Video, Audio & Export
+    has_video          = true,
+    video_ff_index     = nil,
+    video_rel_index    = 0,
     audio_tracks       = {},
     selected_aid       = nil,
     mute_audio         = false,
@@ -302,11 +317,12 @@ local state = {
     export_message     = "",
     export_clear_timer = nil,
     initialized_path   = nil,
+    picker_cmd         = nil,
 
     -- Pointer / Interaction
     mouse_x            = -1,
     mouse_y            = -1,
-    dragging           = nil,       -- nil | { kind = "scrub"|"start"|"end", sec_idx = n, linked_idx = n|nil }
+    dragging           = nil,       -- nil | { kind = "scrub"|"start"|"end"|"drag_pending"|"reorder", ... }
     drag_poll_timer    = nil,
     last_drag_mx       = -1,
     last_seek_wall     = 0,
@@ -684,16 +700,29 @@ local function compute_layout()
     return LAYOUT
 end
 
-local function time_to_x(t)
-    if state.duration <= 0 then return LAYOUT.track_x end
-    local ratio = clamp(t / state.duration, 0, 1)
+local function get_timeline_duration()
+    if #state.sections == 0 then
+        return math.max(0, state.duration or 0)
+    end
+    local total = 0
+    for _, sec in ipairs(state.sections) do
+        total = total + math.max(opts.min_section_duration, sec.end_time - sec.start_time)
+    end
+    return total
+end
+
+local function time_to_x(t, total_dur)
+    local dur = total_dur or get_timeline_duration()
+    if dur <= 0 then return LAYOUT.track_x end
+    local ratio = clamp(t / dur, 0, 1)
     return LAYOUT.track_x + ratio * LAYOUT.track_w
 end
 
-local function x_to_time(x)
-    if state.duration <= 0 then return 0 end
+local function x_to_time(x, total_dur)
+    local dur = total_dur or get_timeline_duration()
+    if dur <= 0 then return 0 end
     local ratio = clamp((x - LAYOUT.track_x) / LAYOUT.track_w, 0, 1)
-    return ratio * state.duration
+    return ratio * dur
 end
 
 local function get_mouse_osd()
@@ -709,24 +738,25 @@ local function get_mouse_osd()
     return (mx / ww) * state.canvas_w, (my / wh) * state.canvas_h
 end
 
-local function find_nearest_keyframe(t)
-    if not state.snap_keyframes or #state.keyframes == 0 then
+local function find_nearest_keyframe(t, kf_list)
+    local kfs = kf_list or state.keyframes
+    if not state.snap_keyframes or not kfs or #kfs == 0 then
         return t, false
     end
     -- Binary search for nearest keyframe
-    local lo, hi = 1, #state.keyframes
+    local lo, hi = 1, #kfs
     while lo < hi do
         local mid = math.floor((lo + hi) / 2)
-        if state.keyframes[mid] < t then
+        if kfs[mid] < t then
             lo = mid + 1
         else
             hi = mid
         end
     end
-    local best_kf = state.keyframes[lo]
+    local best_kf = kfs[lo]
     local best_diff = math.abs(best_kf - t)
     if lo > 1 then
-        local prev_kf = state.keyframes[lo - 1]
+        local prev_kf = kfs[lo - 1]
         local prev_diff = math.abs(prev_kf - t)
         if prev_diff < best_diff then
             best_kf = prev_kf
@@ -753,8 +783,70 @@ local function split_path(filepath)
     return dir, base, ext
 end
 
+local UNMUXABLE_INPUT_EXTS = {
+    rm = true, rmvb = true, rv = true,
+    bik = true, bk2 = true, smk = true, roq = true, nsv = true, nuv = true,
+    flc = true, fli = true, amv = true, thp = true, str = true,
+    wtv = true, ["dvr-ms"] = true, dvr = true, dat = true,
+    ["264"] = true, h264 = true, ["265"] = true, hevc = true, ivf = true,
+    m1v = true, m2v = true, mpv = true, y4m = true, yuv = true, rgb = true,
+    dv = true, dif = true, mjpg = true, mjpeg = true, swf = true,
+}
+
+local MP4_FAMILY_EXTS = {
+    mp4 = true, m4v = true, f4v = true, mov = true, ["3gp"] = true, ["3g2"] = true,
+}
+
+local CONTAINER_PROFILES = {
+    mp4  = { allow_copy = true, movflags = "+faststart", even_dims = true },
+    m4v  = { allow_copy = true, movflags = "+faststart", even_dims = true },
+    f4v  = { allow_copy = true, movflags = "+faststart", even_dims = true },
+    mov  = { allow_copy = true, movflags = "+faststart", even_dims = true },
+    ["3gp"] = { allow_copy = true, movflags = "+faststart", even_dims = true, video_codec = "libx264", audio_codec = "aac", audio_rate = 44100, audio_channels = 2 },
+    ["3g2"] = { allow_copy = true, movflags = "+faststart", even_dims = true, video_codec = "libx264", audio_codec = "aac", audio_rate = 44100, audio_channels = 2 },
+    mkv  = { allow_copy = true, even_dims = true },
+    mk3d = { allow_copy = true, even_dims = true },
+    webm = { allow_copy = true, even_dims = true, video_codec = "libvpx-vp9", video_mode = "vp9", audio_codec = "libopus", audio_rate = 48000, audio_channels = 2 },
+    ogv  = { allow_copy = true, even_dims = true, video_codec = "libtheora", video_mode = "qscale", video_q = "7", audio_codec = "libvorbis", audio_mode = "vorbis_q", audio_q = "5", audio_rate = 44100, audio_channels = 2 },
+    ogg  = { allow_copy = true, even_dims = true, video_codec = "libtheora", video_mode = "qscale", video_q = "7", audio_codec = "libvorbis", audio_mode = "vorbis_q", audio_q = "5", audio_rate = 44100, audio_channels = 2 },
+    avi  = { allow_copy = true, even_dims = true, video_codec = "libx264", audio_codec = "libmp3lame", audio_rate = 44100, audio_channels = 2 },
+    divx = { allow_copy = true, even_dims = true, video_codec = "libx264", audio_codec = "libmp3lame", audio_rate = 44100, audio_channels = 2 },
+    flv  = { allow_copy = true, even_dims = true, video_codec = "libx264_only", audio_codec = "aac", audio_rate = 44100, audio_channels = 2 },
+    wmv  = { allow_copy = true, even_dims = true, video_codec = "wmv2", video_mode = "qscale", video_q = "4", audio_codec = "wmav2", audio_rate = 44100, audio_channels = 2 },
+    asf  = { allow_copy = true, even_dims = true, video_codec = "wmv2", video_mode = "qscale", video_q = "4", audio_codec = "wmav2", audio_rate = 44100, audio_channels = 2 },
+    mpg  = { allow_copy = true, even_dims = true, video_codec = "mpeg2video", video_mode = "qscale", video_q = "3", audio_codec = "mp2", audio_rate = 48000, audio_channels = 2 },
+    mpeg = { allow_copy = true, even_dims = true, video_codec = "mpeg2video", video_mode = "qscale", video_q = "3", audio_codec = "mp2", audio_rate = 48000, audio_channels = 2 },
+    mpe  = { allow_copy = true, even_dims = true, video_codec = "mpeg2video", video_mode = "qscale", video_q = "3", audio_codec = "mp2", audio_rate = 48000, audio_channels = 2 },
+    vob  = { allow_copy = true, even_dims = true, video_codec = "mpeg2video", video_mode = "qscale", video_q = "3", audio_codec = "mp2", audio_rate = 48000, audio_channels = 2 },
+    ts   = { allow_copy = true, even_dims = true, audio_codec = "aac", audio_rate = 48000 },
+    m2ts = { allow_copy = true, even_dims = true, audio_codec = "aac", audio_rate = 48000 },
+    mts  = { allow_copy = true, even_dims = true, audio_codec = "aac", audio_rate = 48000 },
+    trp  = { allow_copy = true, even_dims = true, audio_codec = "aac", audio_rate = 48000 },
+    tp   = { allow_copy = true, even_dims = true, audio_codec = "aac", audio_rate = 48000 },
+    mxf  = { allow_copy = true, even_dims = true, video_codec = "mpeg2video", video_mode = "qscale", video_q = "2", audio_codec = "pcm_s16le", audio_mode = "pcm", audio_rate = 48000, audio_channels = 2 },
+    nut  = { allow_copy = true, even_dims = true },
+    gif  = { allow_copy = false, is_image = true, strip_audio = true, even_dims = false, video_codec = "gif", video_mode = "gif_palette" },
+    webp = { allow_copy = false, is_image = true, strip_audio = true, even_dims = false, video_codec = "libwebp", video_mode = "webp" },
+    apng = { allow_copy = false, is_image = true, strip_audio = true, even_dims = false, video_codec = "apng", video_mode = "apng" },
+}
+
+local function resolve_output_ext(src_ext)
+    local raw_src = string.lower((src_ext or "mp4"):gsub("^%.", ""))
+    local explicit = string.lower((opts.output_format or ""):gsub("^%.", ""):gsub("%s+", ""))
+    if explicit ~= "" then
+        return explicit, raw_src
+    end
+    local fallback = string.lower((opts.fallback_format or "mp4"):gsub("^%.", ""):gsub("%s+", ""))
+    if fallback == "" then fallback = "mp4" end
+    if UNMUXABLE_INPUT_EXTS[raw_src] or not CONTAINER_PROFILES[raw_src] then
+        return fallback, raw_src
+    end
+    return raw_src, raw_src
+end
+
 local function build_unique_output_path()
-    local src = state.filepath or "video.mp4"
+    local primary = state.sources[1]
+    local src = (primary and primary.path) or state.filepath or "video.mp4"
     local src_dir, base, src_ext = split_path(src)
     local out_dir = src_dir
     if opts.output_dir and opts.output_dir ~= "" then
@@ -767,26 +859,51 @@ local function build_unique_output_path()
             out_dir = opts.output_dir
         end
     end
-    local ext = (opts.output_format ~= "" and opts.output_format) or src_ext
-    ext = ext:gsub("^%.", "")
+    local ext, clean_src_ext = resolve_output_ext(src_ext)
+    local suffix = (#state.sources > 1) and (opts.output_suffix .. "_combined") or opts.output_suffix
 
-    local candidate = utils.join_path(out_dir, base .. opts.output_suffix .. "." .. ext)
+    local candidate = utils.join_path(out_dir, base .. suffix .. "." .. ext)
     local counter = 1
     while utils.file_info(candidate) ~= nil do
-        candidate = utils.join_path(out_dir, string.format("%s%s_%d.%s", base, opts.output_suffix, counter, ext))
+        candidate = utils.join_path(out_dir, string.format("%s%s_%d.%s", base, suffix, counter, ext))
         counter = counter + 1
     end
-    return candidate
+    return candidate, clean_src_ext, ext
 end
 
 --------------------------------------------------------------------------------
--- 5. Section Model & Audio Track Management
+-- 5. Multi-Source & Section Model + Arranged Timeline Mapping
 --------------------------------------------------------------------------------
-local function make_section(start_t, end_t, speed, excluded)
+local function get_source(src_idx)
+    local idx = src_idx or state.current_src_idx or 1
+    return state.sources[idx] or state.sources[1]
+end
+
+local function get_section_source(sec)
+    local s_idx = (sec and sec.src_idx) or 1
+    return state.sources[s_idx] or {
+        id              = s_idx,
+        path            = state.filepath,
+        filename        = "clip",
+        duration        = state.duration,
+        width           = mp.get_property_number("width", 1920) or 1920,
+        height          = mp.get_property_number("height", 1080) or 1080,
+        fps             = mp.get_property_number("container-fps", 30) or 30,
+        has_video       = state.has_video,
+        has_audio       = (#state.audio_tracks > 0),
+        video_ff_index  = state.video_ff_index,
+        video_rel_index = state.video_rel_index,
+        audio_tracks    = state.audio_tracks,
+        keyframes       = state.keyframes,
+    }
+end
+
+local function make_section(start_t, end_t, speed, excluded, src_idx)
     local id = state.next_section_id
     state.next_section_id = state.next_section_id + 1
     return {
         id         = id,
+        src_idx    = src_idx or state.current_src_idx or 1,
         start_time = start_t,
         end_time   = end_t,
         speed      = speed or 1.0,
@@ -818,9 +935,74 @@ local function get_total_export_duration()
     return total
 end
 
-local function find_section_at_time(t)
+local function get_timeline_slots()
+    local slots = {}
+    local cur = 0
     for i, sec in ipairs(state.sections) do
-        if t >= sec.start_time - 0.001 and t <= sec.end_time + 0.001 then
+        local raw_d = math.max(opts.min_section_duration, sec.end_time - sec.start_time)
+        table.insert(slots, {
+            sec_idx    = i,
+            sec        = sec,
+            slot_start = cur,
+            slot_end   = cur + raw_d,
+            raw_dur    = raw_d,
+            adj_dur    = raw_d / sec.speed,
+        })
+        cur = cur + raw_d
+    end
+    return slots, cur
+end
+
+local function timeline_to_source(tl_t)
+    local slots, total_dur = get_timeline_slots()
+    if #slots == 0 then return nil end
+    local clamped = clamp(tl_t, 0, total_dur)
+    for _, sl in ipairs(slots) do
+        if clamped <= sl.slot_end + 0.0005 or sl.sec_idx == #slots then
+            local src_t = clamp(sl.sec.start_time + (clamped - sl.slot_start), sl.sec.start_time, sl.sec.end_time)
+            return sl.sec_idx, sl.sec, src_t, sl
+        end
+    end
+    return nil
+end
+
+local function source_to_timeline(src_t, pref_sec_idx)
+    local slots, total_dur = get_timeline_slots()
+    if #slots == 0 then return clamp(src_t or 0, 0, state.duration) end
+
+    if pref_sec_idx and slots[pref_sec_idx] then
+        local sl = slots[pref_sec_idx]
+        if (sl.sec.src_idx or 1) == (state.current_src_idx or 1)
+           and src_t >= sl.sec.start_time - 0.05
+           and src_t <= sl.sec.end_time + 0.05 then
+            return clamp(sl.slot_start + (src_t - sl.sec.start_time), sl.slot_start, sl.slot_end)
+        end
+    end
+
+    for _, sl in ipairs(slots) do
+        if (sl.sec.src_idx or 1) == (state.current_src_idx or 1)
+           and src_t >= sl.sec.start_time - 0.001
+           and src_t <= sl.sec.end_time + 0.001 then
+            return clamp(sl.slot_start + (src_t - sl.sec.start_time), sl.slot_start, sl.slot_end)
+        end
+    end
+
+    local active_sl = slots[clamp(state.active_section, 1, #slots)]
+    if active_sl and (active_sl.sec.src_idx or 1) == (state.current_src_idx or 1) then
+        return active_sl.slot_start
+    end
+    return clamp(src_t or 0, 0, total_dur)
+end
+
+local function find_section_at_time(t, target_src_idx)
+    local s_idx = target_src_idx or state.current_src_idx or 1
+    -- Prefer active section when timestamps match across identical/duplicate cuts
+    local act = state.sections[state.active_section]
+    if act and (act.src_idx or 1) == s_idx and t >= act.start_time - 0.001 and t <= act.end_time + 0.001 then
+        return state.active_section, act
+    end
+    for i, sec in ipairs(state.sections) do
+        if (sec.src_idx or 1) == s_idx and t >= sec.start_time - 0.001 and t <= sec.end_time + 0.001 then
             return i, sec
         end
     end
@@ -834,9 +1016,12 @@ local function sync_ab_loop()
         return
     end
     local sec = get_active_section()
-    if sec then
+    if sec and (sec.src_idx or 1) == (state.current_src_idx or 1) then
         mp.set_property_number("ab-loop-a", sec.start_time)
         mp.set_property_number("ab-loop-b", sec.end_time)
+    else
+        mp.set_property("ab-loop-a", "no")
+        mp.set_property("ab-loop-b", "no")
     end
 end
 
@@ -844,13 +1029,25 @@ local function refresh_audio_tracks()
     local tracks = mp.get_property_native("track-list") or {}
     local audio_list = {}
     local audio_rel_idx = 0
+    local video_rel_idx = 0
+    local found_video = false
+    local v_ff_idx = nil
+    local v_rel = 0
     local current_aid = mp.get_property_number("aid", nil)
 
     for _, tr in ipairs(tracks) do
-        if tr.type == "audio" then
+        if tr.type == "video" and not tr.albumart then
+            if not found_video or tr.selected then
+                found_video = true
+                v_ff_idx = tr["ff-index"]
+                v_rel = video_rel_idx
+            end
+            video_rel_idx = video_rel_idx + 1
+        elseif tr.type == "audio" then
             table.insert(audio_list, {
                 id       = tr.id,
                 ff_a_idx = audio_rel_idx,
+                ff_index = tr["ff-index"],
                 lang     = tr.lang or "",
                 title    = tr.title or "",
                 selected = tr.selected or false,
@@ -862,13 +1059,35 @@ local function refresh_audio_tracks()
         end
     end
 
-    state.audio_tracks = audio_list
+    state.has_video       = (#tracks == 0) and true or found_video
+    state.video_ff_index  = v_ff_idx
+    state.video_rel_index = v_rel
+    state.audio_tracks    = audio_list
     if current_aid then
         state.selected_aid = current_aid
     elseif #audio_list > 0 then
         state.selected_aid = audio_list[1].id
     else
         state.selected_aid = nil
+    end
+
+    local cur_src = state.sources[state.current_src_idx]
+    if cur_src then
+        cur_src.has_video       = state.has_video
+        cur_src.has_audio       = (#audio_list > 0)
+        cur_src.video_ff_index  = state.video_ff_index
+        cur_src.video_rel_index = state.video_rel_index
+        cur_src.audio_tracks    = audio_list
+        local pw = mp.get_property_number("width", nil)
+        local ph = mp.get_property_number("height", nil)
+        if pw and pw > 0 and ph and ph > 0 then
+            cur_src.width = pw
+            cur_src.height = ph
+        end
+        local fps = mp.get_property_number("container-fps", nil)
+        if fps and fps > 0 then
+            cur_src.fps = fps
+        end
     end
 end
 
@@ -881,52 +1100,136 @@ local function get_selected_audio_track()
     return state.audio_tracks[1]
 end
 
-local function init_sections()
+local function reset_to_primary_source()
     state.sections = {}
     state.next_section_id = 1
     state.active_section = 1
-    if state.duration > 0 then
-        table.insert(state.sections, make_section(0, state.duration, 1.0, false))
+    state.current_src_idx = 1
+
+    if #state.sources > 1 then
+        local first = state.sources[1]
+        state.sources = { first }
+    end
+
+    local first = state.sources[1]
+    local dur = (first and first.duration > 0) and first.duration or state.duration
+    if dur > 0 then
+        table.insert(state.sections, make_section(0, dur, 1.0, false, 1))
     end
     sync_ab_loop()
 end
 
+local function init_sections()
+    reset_to_primary_source()
+end
+
+local function switch_mpv_to_source(target_src_idx, target_time, keep_paused)
+    local src = state.sources[target_src_idx]
+    if not src or not src.path then return false end
+    if (state.current_src_idx or 1) == target_src_idx then
+        mp.set_property_number("time-pos", clamp(target_time or 0, 0, math.max(0, (src.duration or state.duration) - 0.001)))
+        return true
+    end
+
+    state.internal_switch      = true
+    state.current_src_idx      = target_src_idx
+    state.filepath             = src.path
+    state.duration             = src.duration or 0
+    state.keyframes            = src.keyframes or {}
+    state.kf_probing           = src.kf_probing or false
+    state.pending_switch_pos   = clamp(target_time or 0, 0, math.max(0, (src.duration or 0) - 0.001))
+    state.pending_switch_paused = keep_paused
+
+    mp.commandv("loadfile", src.path, "replace")
+    return true
+end
+
 --------------------------------------------------------------------------------
--- 6. Section Actions (Split, Exclude, Speed, Boundaries, Audio, Loop)
+-- 6. Section Actions (Split, Move/Arrange, Combine Videos, Exclude, Speed, Loop)
 --------------------------------------------------------------------------------
 local schedule_render -- forward declaration
 
 local function sync_preview_speed(t)
     if not state.active or #state.sections == 0 then return end
+    if state.internal_switch then return end
     local pos = t or state.time_pos
-    local _, sec = find_section_at_time(pos)
+    local act_idx = clamp(state.active_section, 1, #state.sections)
+    local sec = state.sections[act_idx]
 
-    if sec and not sec.excluded then
+    -- Follow arranged order during live playback
+    if sec and (sec.src_idx or 1) == (state.current_src_idx or 1) then
+        if pos >= sec.start_time - 0.03 and pos <= sec.end_time - 0.025 then
+            if not sec.excluded then
+                local cur_speed = mp.get_property_number("speed", 1.0)
+                if math.abs(cur_speed - sec.speed) > 0.005 then
+                    mp.set_property_number("speed", sec.speed)
+                end
+                return
+            end
+        elseif pos > sec.end_time - 0.025 and not state.paused and not state.dragging then
+            -- Advance sequentially to the next kept section in arranged order
+            local now = mp.get_time()
+            if (now - state.last_skip_time) < 0.12 then return end
+            for ni = act_idx + 1, #state.sections do
+                local cand = state.sections[ni]
+                if not cand.excluded then
+                    state.last_skip_time = now
+                    state.active_section = ni
+                    mp.set_property_number("speed", cand.speed)
+                    if (cand.src_idx or 1) ~= (state.current_src_idx or 1) then
+                        switch_mpv_to_source(cand.src_idx or 1, cand.start_time, false)
+                    else
+                        mp.set_property_number("time-pos", cand.start_time)
+                    end
+                    sync_ab_loop()
+                    schedule_render()
+                    return
+                end
+            end
+            state.last_skip_time = now
+            mp.set_property_bool("pause", true)
+            return
+        end
+    end
+
+    local found_idx, found_sec = find_section_at_time(pos, state.current_src_idx)
+    if found_sec and not found_sec.excluded then
+        state.active_section = found_idx
         local cur_speed = mp.get_property_number("speed", 1.0)
-        if math.abs(cur_speed - sec.speed) > 0.005 then
-            mp.set_property_number("speed", sec.speed)
+        if math.abs(cur_speed - found_sec.speed) > 0.005 then
+            mp.set_property_number("speed", found_sec.speed)
         end
     elseif state.skip_excluded and not state.paused and not state.dragging then
-        -- Jump over excluded sections or gaps during live playback
         local now = mp.get_time()
         if (now - state.last_skip_time) < 0.15 then return end
 
         local next_kept = nil
-        for _, candidate in ipairs(state.sections) do
-            if not candidate.excluded and candidate.start_time > pos + 0.02 then
-                next_kept = candidate
-                break
+        local next_idx = nil
+        for ci = act_idx, #state.sections do
+            local candidate = state.sections[ci]
+            if not candidate.excluded then
+                if (candidate.src_idx or 1) ~= (state.current_src_idx or 1) or candidate.start_time > pos + 0.02 then
+                    next_kept = candidate
+                    next_idx = ci
+                    break
+                end
             end
         end
 
         if next_kept then
             state.last_skip_time = now
+            state.active_section = next_idx
             mp.set_property_number("speed", next_kept.speed)
-            mp.set_property_number("time-pos", next_kept.start_time)
+            if (next_kept.src_idx or 1) ~= (state.current_src_idx or 1) then
+                switch_mpv_to_source(next_kept.src_idx or 1, next_kept.start_time, false)
+            else
+                mp.set_property_number("time-pos", next_kept.start_time)
+            end
+            sync_ab_loop()
+            schedule_render()
         else
-            -- Reached end of all kept sections
             local kept = get_kept_sections()
-            if #kept > 0 and pos >= kept[#kept].end_time - 0.02 then
+            if #kept > 0 and (kept[#kept].src_idx or 1) == (state.current_src_idx or 1) and pos >= kept[#kept].end_time - 0.02 then
                 state.last_skip_time = now
                 mp.set_property_bool("pause", true)
             end
@@ -934,15 +1237,47 @@ local function sync_preview_speed(t)
     end
 end
 
+local function move_section(from_idx, to_idx)
+    if #state.sections <= 1 then return false end
+    from_idx = clamp(from_idx, 1, #state.sections)
+    to_idx   = clamp(to_idx, 1, #state.sections)
+    if from_idx == to_idx then return false end
+    local item = table.remove(state.sections, from_idx)
+    table.insert(state.sections, to_idx, item)
+    state.active_section = to_idx
+    sync_ab_loop()
+    schedule_render()
+    return true
+end
+
+local function shift_active_section(delta)
+    local cur = clamp(state.active_section, 1, #state.sections)
+    local nxt = clamp(cur + delta, 1, #state.sections)
+    if nxt ~= cur then
+        move_section(cur, nxt)
+        mp.osd_message(string.format("Moved Section #%d -> #%d", cur, nxt), 1.0)
+    end
+end
+
 local function split_at_playhead()
-    if state.duration <= 0 or #state.sections == 0 then return end
+    if #state.sections == 0 then return end
+    local act_sec = get_active_section()
+    local cur_src = state.sources[state.current_src_idx or 1]
+    local kfs = (cur_src and cur_src.keyframes) or state.keyframes
     local t = state.time_pos
-    local snapped, did_snap = find_nearest_keyframe(t)
+    local snapped, did_snap = find_nearest_keyframe(t, kfs)
     if did_snap then t = snapped end
 
-    local idx, sec = find_section_at_time(t)
+    local idx, sec = find_section_at_time(t, state.current_src_idx)
+    if (not idx or not sec) and act_sec and (act_sec.src_idx or 1) == (state.current_src_idx or 1) then
+        if t >= act_sec.start_time and t <= act_sec.end_time then
+            idx = state.active_section
+            sec = act_sec
+        end
+    end
+
     if not idx or not sec then
-        mp.osd_message("Playhead is outside any section", 1.5)
+        mp.osd_message("Playhead is outside active clip sections", 1.5)
         return
     end
 
@@ -952,7 +1287,7 @@ local function split_at_playhead()
         return
     end
 
-    local right_sec = make_section(t, sec.end_time, sec.speed, sec.excluded)
+    local right_sec = make_section(t, sec.end_time, sec.speed, sec.excluded, sec.src_idx)
     sec.end_time = t
     table.insert(state.sections, idx + 1, right_sec)
     state.active_section = idx + 1
@@ -988,27 +1323,35 @@ end
 local function set_active_boundary(edge)
     local sec = get_active_section()
     if not sec then return end
+    if (sec.src_idx or 1) ~= (state.current_src_idx or 1) then
+        mp.osd_message("Select & seek inside this section's clip first", 1.5)
+        return
+    end
     local idx = state.active_section
+    local src_obj = get_section_source(sec)
+    local max_dur = (src_obj and src_obj.duration > 0) and src_obj.duration or state.duration
     local t = state.time_pos
-    local snapped, did_snap = find_nearest_keyframe(t)
+    local snapped, did_snap = find_nearest_keyframe(t, src_obj and src_obj.keyframes)
     if did_snap then t = snapped end
     local min_d = opts.min_section_duration
 
     if edge == "start" then
         local prev = state.sections[idx - 1]
-        local lo = prev and (prev.start_time + min_d) or 0
+        local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.02
+        local lo = same_prev and (prev.start_time + min_d) or 0
         local hi = sec.end_time - min_d
         local clamped = clamp(t, lo, hi)
-        if prev and clamped < prev.end_time then
+        if same_prev then
             prev.end_time = clamped
         end
         sec.start_time = clamped
     elseif edge == "end" then
         local nxt = state.sections[idx + 1]
+        local same_nxt = nxt and (nxt.src_idx or 1) == (sec.src_idx or 1) and math.abs(nxt.start_time - sec.end_time) < 0.02
         local lo = sec.start_time + min_d
-        local hi = nxt and (nxt.end_time - min_d) or state.duration
+        local hi = same_nxt and (nxt.end_time - min_d) or max_dur
         local clamped = clamp(t, lo, hi)
-        if nxt and clamped > nxt.start_time then
+        if same_nxt then
             nxt.start_time = clamped
         end
         sec.end_time = clamped
@@ -1024,7 +1367,12 @@ local function select_section(idx, seek_to_start)
     state.active_section = clamp(idx, 1, #state.sections)
     local sec = state.sections[state.active_section]
     if seek_to_start and sec then
-        mp.set_property_number("time-pos", sec.start_time)
+        local s_idx = sec.src_idx or 1
+        if s_idx ~= (state.current_src_idx or 1) then
+            switch_mpv_to_source(s_idx, sec.start_time, state.paused)
+        else
+            mp.set_property_number("time-pos", sec.start_time)
+        end
     end
     sync_ab_loop()
     sync_preview_speed()
@@ -1073,43 +1421,74 @@ local function toggle_skip_excluded()
 end
 
 --------------------------------------------------------------------------------
--- 7. Async Keyframe Extraction (ffprobe)
+-- 7. Async Keyframe Extraction & Multi-Video Combine Helpers (ffprobe + Picker)
 --------------------------------------------------------------------------------
 local function abort_keyframe_probe()
     if state.kf_cmd then
         mp.abort_async_command(state.kf_cmd)
         state.kf_cmd = nil
     end
+    for _, s in ipairs(state.sources) do
+        if s.kf_cmd then
+            mp.abort_async_command(s.kf_cmd)
+            s.kf_cmd = nil
+            s.kf_probing = false
+        end
+        if s.meta_cmd then
+            mp.abort_async_command(s.meta_cmd)
+            s.meta_cmd = nil
+        end
+    end
     state.kf_probing = false
 end
 
-local function probe_keyframes(filepath)
-    abort_keyframe_probe()
-    state.keyframes = {}
+local function probe_keyframes(filepath, target_src_idx)
+    local s_idx = target_src_idx or state.current_src_idx or 1
+    local src_obj = state.sources[s_idx]
+    if src_obj then
+        if src_obj.kf_cmd then
+            mp.abort_async_command(src_obj.kf_cmd)
+            src_obj.kf_cmd = nil
+        end
+        src_obj.keyframes = {}
+    end
+    if s_idx == (state.current_src_idx or 1) then
+        state.keyframes = {}
+    end
     if not filepath or filepath == "" or is_uri(filepath) then
         return
     end
 
-    state.kf_probing = true
+    if src_obj then src_obj.kf_probing = true end
+    if s_idx == (state.current_src_idx or 1) then
+        state.kf_probing = true
+    end
+
     local args = {
         resolved_bins.ffprobe,
         "-v", "error",
-        "-select_streams", "v",
+        "-select_streams", "v:0",
         "-skip_frame", "nokey",
-        "-show_entries", "frame=pkt_pts_time",
+        "-show_entries", "frame=pkt_pts_time,best_effort_timestamp_time",
         "-of", "csv=p=0",
         filepath,
     }
 
-    state.kf_cmd = mp.command_native_async({
+    local cmd = mp.command_native_async({
         name           = "subprocess",
         playback_only  = false,
         capture_stdout = true,
         capture_stderr = true,
         args           = args,
     }, function(success, result, err)
-        state.kf_cmd = nil
-        state.kf_probing = false
+        if src_obj then
+            src_obj.kf_cmd = nil
+            src_obj.kf_probing = false
+        end
+        if s_idx == (state.current_src_idx or 1) then
+            state.kf_cmd = nil
+            state.kf_probing = false
+        end
 
         if not success or not result or result.status ~= 0 then
             msg.warn("ffprobe keyframe scan failed: " .. tostring(err or (result and result.stderr) or "unknown"))
@@ -1131,14 +1510,217 @@ local function probe_keyframes(filepath)
             end
         end
         table.sort(kfs)
-        state.keyframes = kfs
-        msg.info(string.format("Loaded %d keyframes for snapping", #kfs))
+        if src_obj then src_obj.keyframes = kfs end
+        if s_idx == (state.current_src_idx or 1) then
+            state.keyframes = kfs
+        end
+        msg.info(string.format("Loaded %d keyframes for clip #%d", #kfs, s_idx))
+        schedule_render()
+    end)
+
+    if src_obj then src_obj.kf_cmd = cmd end
+    if s_idx == (state.current_src_idx or 1) then
+        state.kf_cmd = cmd
+    end
+end
+
+local function parse_fps_str(str)
+    if not str or str == "" then return 30 end
+    local num, den = str:match("^(%d+)%s*/%s*(%d+)$")
+    if num and den then
+        local n, d = tonumber(num), tonumber(den)
+        if n and d and d > 0 then return n / d end
+    end
+    return tonumber(str) or 30
+end
+
+local function probe_extra_source(src_idx, sec_id)
+    local src_obj = state.sources[src_idx]
+    if not src_obj or not src_obj.path then return end
+
+    local args = {
+        resolved_bins.ffprobe,
+        "-v", "error",
+        "-show_entries", "format=duration:stream=index,codec_type,width,height,r_frame_rate:stream_tags=language,title",
+        "-of", "json",
+        src_obj.path,
+    }
+
+    src_obj.meta_cmd = mp.command_native_async({
+        name           = "subprocess",
+        playback_only  = false,
+        capture_stdout = true,
+        capture_stderr = true,
+        args           = args,
+    }, function(success, result, err)
+        src_obj.meta_cmd = nil
+        if not success or not result or result.status ~= 0 then
+            msg.warn("ffprobe metadata scan failed for clip #" .. src_idx .. ": " .. tostring(err or ""))
+            return
+        end
+
+        local data = utils.parse_json(result.stdout or "{}")
+        if not data then return end
+
+        local dur = data.format and tonumber(data.format.duration) or 0
+        local audio_list = {}
+        local a_rel = 0
+        local v_rel = 0
+        local found_v = false
+
+        if data.streams then
+            for _, st in ipairs(data.streams) do
+                if st.codec_type == "video" and not found_v and (tonumber(st.width) or 0) > 0 then
+                    found_v = true
+                    src_obj.width = tonumber(st.width) or src_obj.width
+                    src_obj.height = tonumber(st.height) or src_obj.height
+                    src_obj.fps = clamp(parse_fps_str(st.r_frame_rate), 1, 240)
+                    src_obj.video_ff_index = st.index
+                    src_obj.video_rel_index = v_rel
+                    v_rel = v_rel + 1
+                elseif st.codec_type == "audio" then
+                    local tags = st.tags or {}
+                    table.insert(audio_list, {
+                        id       = a_rel + 1,
+                        ff_a_idx = a_rel,
+                        ff_index = st.index,
+                        lang     = tags.language or "",
+                        title    = tags.title or "",
+                        selected = (a_rel == 0),
+                    })
+                    a_rel = a_rel + 1
+                end
+            end
+        end
+
+        src_obj.has_video = found_v or true
+        src_obj.audio_tracks = audio_list
+        src_obj.has_audio = (#audio_list > 0)
+        if dur and dur > 0 then
+            src_obj.duration = dur
+            for _, sec in ipairs(state.sections) do
+                if sec.id == sec_id then
+                    sec.end_time = dur
+                end
+            end
+        end
+
+        mp.osd_message(string.format("Added Clip #%d: %s (%.1fs)", src_idx, src_obj.filename, src_obj.duration), 2.0)
         schedule_render()
     end)
 end
 
+local function add_video_source(filepath, append_section)
+    if not filepath or filepath == "" or is_uri(filepath) then return nil end
+    local _, base, ext = split_path(filepath)
+    local fname = ext ~= "" and (base .. "." .. ext) or base
+
+    local s_idx = #state.sources + 1
+    local src_obj = {
+        id              = s_idx,
+        path            = filepath,
+        filename        = fname,
+        duration        = 10.0,
+        width           = (state.sources[1] and state.sources[1].width) or 1920,
+        height          = (state.sources[1] and state.sources[1].height) or 1080,
+        fps             = (state.sources[1] and state.sources[1].fps) or 30,
+        has_video       = true,
+        has_audio       = true,
+        video_ff_index  = nil,
+        video_rel_index = 0,
+        audio_tracks    = {},
+        keyframes       = {},
+        kf_probing      = false,
+        kf_cmd          = nil,
+        meta_cmd        = nil,
+    }
+    table.insert(state.sources, src_obj)
+
+    local created_sec = nil
+    if append_section then
+        created_sec = make_section(0, src_obj.duration, 1.0, false, s_idx)
+        table.insert(state.sections, created_sec)
+        state.active_section = #state.sections
+    end
+
+    probe_extra_source(s_idx, created_sec and created_sec.id or nil)
+    probe_keyframes(filepath, s_idx)
+    schedule_render()
+    return s_idx
+end
+
+local function find_unadded_playlist_file()
+    local pl = mp.get_property_native("playlist") or {}
+    local seen = {}
+    for _, s in ipairs(state.sources) do
+        if s.path then seen[s.path] = true end
+    end
+    for _, entry in ipairs(pl) do
+        local fn = entry.filename
+        if fn and fn ~= "" and not is_uri(fn) then
+            local abs = is_absolute_path(fn) and fn or utils.join_path(utils.getcwd() or "", fn)
+            if not seen[abs] and not seen[fn] and file_exists(abs) then
+                return abs
+            end
+        end
+    end
+    return nil
+end
+
+local function pick_and_add_video()
+    -- 1. If mpv already has another file queued in its playlist, combine it right away
+    local pl_next = find_unadded_playlist_file()
+    if pl_next then
+        add_video_source(pl_next, true)
+        return
+    end
+
+    if state.picker_cmd then
+        mp.osd_message("File picker is already open...", 1.5)
+        return
+    end
+
+    -- 2. Otherwise open native OS file picker asynchronously
+    local picker_args
+    if IS_WINDOWS then
+        picker_args = {
+            "powershell", "-NoProfile", "-STA", "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Title = 'Select Video to Combine'; $f.Filter = 'Video Files|*.mp4;*.mkv;*.webm;*.mov;*.avi;*.flv;*.wmv;*.m4v;*.mpg;*.vob;*.ts;*.m2ts;*.mts;*.ogv;*.3gp;*.mxf;*.rmvb;*.wtv;*.gif;*.webp|All Files|*.*'; if($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){ Write-Output $f.FileName }"
+        }
+    elseif (mp.get_property_native("platform") == "darwin") then
+        picker_args = {
+            "osascript", "-e",
+            'POSIX path of (choose file with prompt "Select Video to Combine")'
+        }
+    else
+        picker_args = {
+            "sh", "-c",
+            'if command -v zenity >/dev/null 2>&1; then zenity --file-selection --title="Select Video to Combine"; elif command -v kdialog >/dev/null 2>&1; then kdialog --getopenfilename . --title "Select Video to Combine"; fi'
+        }
+    end
+
+    mp.osd_message("Select second video to combine...", 2.0)
+    state.picker_cmd = mp.command_native_async({
+        name           = "subprocess",
+        playback_only  = false,
+        capture_stdout = true,
+        capture_stderr = true,
+        args           = picker_args,
+    }, function(success, result, err)
+        state.picker_cmd = nil
+        if not success or not result then
+            mp.osd_message("File picker unavailable — drag a 2nd video onto mpv playlist and press " .. opts.join_key, 3.0)
+            return
+        end
+        local chosen = (result.stdout or ""):gsub("[\r\n]+$", "")
+        if chosen ~= "" and file_exists(chosen) then
+            add_video_source(chosen, true)
+        end
+    end)
+end
+
 --------------------------------------------------------------------------------
--- 8. Smart FFmpeg Export Engine (Lossless Copy vs. Filtergraph Pipeline)
+-- 8. Smart FFmpeg Export Engine (Lossless Copy vs. Multi-Video Filtergraph)
 --------------------------------------------------------------------------------
 local function build_atempo_chain(speed)
     if math.abs(speed - 1.0) < 0.0005 then
@@ -1161,134 +1743,339 @@ local function build_atempo_chain(speed)
     return "," .. table.concat(parts, ",")
 end
 
-local function can_use_fast_copy(kept)
-    if #kept ~= 1 then return false end
-    return math.abs(kept[1].speed - 1.0) < 0.0005
+local function count_unique_sources(kept)
+    local seen = {}
+    local count = 0
+    for _, sec in ipairs(kept) do
+        local s_idx = sec.src_idx or 1
+        if not seen[s_idx] then
+            seen[s_idx] = true
+            count = count + 1
+        end
+    end
+    return count
 end
 
-local function build_export_command(kept, out_path)
-    local src = state.filepath
-    local has_audio = (not state.mute_audio) and (#state.audio_tracks > 0)
-    local audio_tr = get_selected_audio_track()
-    local audio_idx = audio_tr and audio_tr.ff_a_idx or 0
+local function can_use_fast_copy(kept, src_ext, out_ext)
+    local mode = string.lower(tostring(opts.export_mode or "auto"))
+    if mode == "reencode" then return false end
+    if #kept ~= 1 then return false end
+    if count_unique_sources(kept) > 1 then return false end
+    if math.abs(kept[1].speed - 1.0) >= 0.0005 then return false end
 
-    -- Fast path: single kept section at 1.0x speed -> lossless stream copy
-    if can_use_fast_copy(kept) then
+    local _, src_clean, out_clean
+    if src_ext and out_ext then
+        src_clean = string.lower(src_ext)
+        out_clean = string.lower(out_ext)
+    else
+        local sec_src = get_section_source(kept[1])
+        local p = (sec_src and sec_src.path) or state.filepath or "video.mp4"
+        local s_ext = select(3, split_path(p)) or "mp4"
+        out_clean, src_clean = resolve_output_ext(s_ext)
+    end
+
+    local profile = CONTAINER_PROFILES[out_clean]
+    if profile and profile.allow_copy == false then
+        return false
+    end
+
+    if mode == "copy" then
+        return true
+    end
+
+    if UNMUXABLE_INPUT_EXTS[src_clean] then
+        return false
+    end
+
+    if src_clean == out_clean then
+        return true
+    end
+    if MP4_FAMILY_EXTS[src_clean] and MP4_FAMILY_EXTS[out_clean] then
+        return true
+    end
+    if out_clean == "mkv" then
+        return true
+    end
+    return false
+end
+
+local function build_export_command(kept, out_path, src_ext, out_ext, force_reencode)
+    local primary_src = state.sources[1]
+    local src = (primary_src and primary_src.path) or state.filepath
+    if not src_ext or not out_ext then
+        local s_ext = src and select(3, split_path(src)) or "mp4"
+        out_ext, src_ext = resolve_output_ext(s_ext)
+    end
+    local profile = CONTAINER_PROFILES[out_ext] or CONTAINER_PROFILES.mp4
+
+    -- Fast path: single kept section from single video at 1.0x speed -> lossless stream copy
+    if (not force_reencode) and can_use_fast_copy(kept, src_ext, out_ext) then
         local sec = kept[1]
+        local sec_src = get_section_source(sec)
+        local in_file = (sec_src and sec_src.path) or src
+        local has_video = (sec_src and sec_src.has_video ~= false)
+        local a_tracks = (sec_src and sec_src.audio_tracks) or state.audio_tracks
+        local has_audio = (not profile.strip_audio) and (not state.mute_audio) and (#a_tracks > 0)
+        local audio_tr = (sec.src_idx == (state.current_src_idx or 1)) and get_selected_audio_track() or a_tracks[1]
+        local v_spec = (sec_src and sec_src.video_ff_index) and tostring(sec_src.video_ff_index) or string.format("v:%d", (sec_src and sec_src.video_rel_index) or 0)
+        local a_spec = (audio_tr and audio_tr.ff_index) and tostring(audio_tr.ff_index) or string.format("a:%d", (audio_tr and audio_tr.ff_a_idx) or 0)
+
+        local dur = math.max(0.01, sec.end_time - sec.start_time)
         local args = {
             resolved_bins.ffmpeg,
             "-y",
+            "-fflags", "+genpts",
             "-ss", string.format("%.6f", sec.start_time),
-            "-to", string.format("%.6f", sec.end_time),
-            "-i", src,
-            "-map", "0:v:0",
+            "-i", in_file,
+            "-t", string.format("%.6f", dur),
         }
+        if has_video then
+            table.insert(args, "-map")
+            table.insert(args, "0:" .. v_spec)
+        end
         if has_audio then
             table.insert(args, "-map")
-            table.insert(args, string.format("0:a:%d?", audio_idx))
+            table.insert(args, "0:" .. a_spec .. "?")
         else
             table.insert(args, "-an")
         end
+        table.insert(args, "-sn")
+        table.insert(args, "-dn")
         table.insert(args, "-c")
         table.insert(args, "copy")
         table.insert(args, "-avoid_negative_ts")
         table.insert(args, "make_zero")
+        table.insert(args, "-max_muxing_queue_size")
+        table.insert(args, "4096")
+        if profile.movflags then
+            table.insert(args, "-movflags")
+            table.insert(args, profile.movflags)
+        end
         table.insert(args, out_path)
         return args, "Lossless Copy"
     end
 
-    -- Filtergraph path: multi-section stitch or custom speed segments
+    -- Multi-input deduplication: collect every source file referenced by kept sections
+    local input_paths = {}
+    local src_to_in_idx = {}
+    local has_video = false
+    local any_audio = false
+
+    for _, sec in ipairs(kept) do
+        local s_idx = sec.src_idx or 1
+        local sec_src = get_section_source(sec)
+        if not src_to_in_idx[s_idx] then
+            src_to_in_idx[s_idx] = #input_paths
+            table.insert(input_paths, (sec_src and sec_src.path) or src)
+        end
+        if not sec_src or sec_src.has_video ~= false then
+            has_video = true
+        end
+        local a_list = (sec_src and sec_src.audio_tracks) or {}
+        if (not profile.strip_audio) and (not state.mute_audio) and (#a_list > 0) then
+            any_audio = true
+        end
+    end
+
+    local multi_input = (#input_paths > 1)
+    local ref_src = get_section_source(kept[1])
+    local target_w = math.max(2, math.floor(((ref_src and ref_src.width) or 1920) / 2) * 2)
+    local target_h = math.max(2, math.floor(((ref_src and ref_src.height) or 1080) / 2) * 2)
+    local target_fps = clamp((ref_src and ref_src.fps) or 30, 1, 120)
+
+    -- Filtergraph path: multi-video combine, arranged cuts, custom speed, or format transcode
     local chains = {}
     local concat_inputs = {}
 
     for i, sec in ipairs(kept) do
         local idx = i - 1
-        local v_chain = string.format(
-            "[0:v:0]trim=start=%.6f:end=%.6f,setpts=(PTS-STARTPTS)/%.6f[v%d]",
-            sec.start_time, sec.end_time, sec.speed, idx
-        )
-        table.insert(chains, v_chain)
+        local s_idx = sec.src_idx or 1
+        local in_i = src_to_in_idx[s_idx] or 0
+        local sec_src = get_section_source(sec)
+        local v_spec = (sec_src and sec_src.video_ff_index) and tostring(sec_src.video_ff_index) or string.format("v:%d", (sec_src and sec_src.video_rel_index) or 0)
+        local a_list = (sec_src and sec_src.audio_tracks) or {}
+        local audio_tr = (s_idx == (state.current_src_idx or 1)) and get_selected_audio_track() or a_list[1]
+        local a_spec = (audio_tr and audio_tr.ff_index) and tostring(audio_tr.ff_index) or string.format("a:%d", (audio_tr and audio_tr.ff_a_idx) or 0)
 
-        if has_audio then
-            local atempo = build_atempo_chain(sec.speed)
-            local a_chain = string.format(
-                "[0:a:%d]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS%s[a%d]",
-                audio_idx, sec.start_time, sec.end_time, atempo, idx
+        if has_video then
+            local norm_v = ""
+            if multi_input then
+                norm_v = string.format(
+                    ",scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%.3f,format=yuv420p",
+                    target_w, target_h, target_w, target_h, target_fps
+                )
+            end
+            local v_chain = string.format(
+                "[%d:%s]trim=start=%.6f:end=%.6f,setpts=(PTS-STARTPTS)/%.6f%s[v%d]",
+                in_i, v_spec, sec.start_time, sec.end_time, sec.speed, norm_v, idx
             )
-            table.insert(chains, a_chain)
+            table.insert(chains, v_chain)
+        end
+
+        if any_audio then
+            if #a_list > 0 then
+                local atempo = build_atempo_chain(sec.speed)
+                local norm_a = multi_input and ",aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo" or ""
+                local a_chain = string.format(
+                    "[%d:%s]atrim=start=%.6f:end=%.6f,asetpts=PTS-STARTPTS%s%s[a%d]",
+                    in_i, a_spec, sec.start_time, sec.end_time, atempo, norm_a, idx
+                )
+                table.insert(chains, a_chain)
+            else
+                local adj_d = math.max(0.01, (sec.end_time - sec.start_time) / sec.speed)
+                table.insert(chains, string.format(
+                    "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%.6f[a%d]",
+                    adj_d, idx
+                ))
+            end
+        end
+
+        if has_video and any_audio then
             table.insert(concat_inputs, string.format("[v%d][a%d]", idx, idx))
-        else
+        elseif has_video then
             table.insert(concat_inputs, string.format("[v%d]", idx))
+        elseif any_audio then
+            table.insert(concat_inputs, string.format("[a%d]", idx))
         end
     end
 
-    local is_vaapi = opts.video_encoder:match("_vaapi$") ~= nil
-    local v_out_label = "[outv]"
-    local concat_line
-    if has_audio then
-        concat_line = string.format(
-            "%sconcat=n=%d:v=1:a=1[outv][outa]",
-            table.concat(concat_inputs, ""), #kept
-        )
-    else
-        concat_line = string.format(
-            "%sconcat=n=%d:v=1:a=0[outv]",
-            table.concat(concat_inputs, ""), #kept
-        )
+    local v_codec = opts.video_encoder
+    if profile.video_codec == "libx264_only" then
+        v_codec = (opts.video_encoder == "h264_vaapi") and "h264_vaapi" or "libx264"
+    elseif profile.video_codec then
+        v_codec = profile.video_codec
     end
+
+    local is_vaapi = has_video and (v_codec:match("_vaapi$") ~= nil)
+    local v_out_label = "[outv]"
+    local concat_line = string.format(
+        "%sconcat=n=%d:v=%d:a=%d%s%s",
+        table.concat(concat_inputs, ""),
+        #kept,
+        has_video and 1 or 0,
+        any_audio and 1 or 0,
+        has_video and "[outv]" or "",
+        any_audio and "[outa]" or ""
+    )
     table.insert(chains, concat_line)
 
-    if is_vaapi then
-        table.insert(chains, "[outv]format=nv12,hwupload[outv_hw]")
-        v_out_label = "[outv_hw]"
+    if has_video then
+        if profile.video_mode == "gif_palette" then
+            table.insert(chains, "[outv]split[g0][g1];[g0]palettegen=stats_mode=diff[pal];[g1][pal]paletteuse=dither=bayer:bayer_scale=5[outv_gif]")
+            v_out_label = "[outv_gif]"
+        elseif is_vaapi then
+            table.insert(chains, "[outv]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12,hwupload[outv_hw]")
+            v_out_label = "[outv_hw]"
+        elseif profile.even_dims ~= false then
+            table.insert(chains, "[outv]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[outv_fmt]")
+            v_out_label = "[outv_fmt]"
+        end
     end
 
     local filter_complex = table.concat(chains, ";")
-    local args = { resolved_bins.ffmpeg, "-y" }
+    local args = { resolved_bins.ffmpeg, "-y", "-fflags", "+genpts" }
 
     if is_vaapi then
         table.insert(args, "-vaapi_device")
         table.insert(args, opts.vaapi_device)
     end
 
-    table.insert(args, "-i")
-    table.insert(args, src)
+    for _, ipath in ipairs(input_paths) do
+        table.insert(args, "-i")
+        table.insert(args, ipath)
+    end
     table.insert(args, "-filter_complex")
     table.insert(args, filter_complex)
-    table.insert(args, "-map")
-    table.insert(args, v_out_label)
 
-    if has_audio then
+    if has_video then
+        table.insert(args, "-map")
+        table.insert(args, v_out_label)
+    else
+        table.insert(args, "-vn")
+    end
+
+    if any_audio then
         table.insert(args, "-map")
         table.insert(args, "[outa]")
     else
         table.insert(args, "-an")
     end
 
-    table.insert(args, "-c:v")
-    table.insert(args, opts.video_encoder)
+    if has_video then
+        table.insert(args, "-c:v")
+        table.insert(args, v_codec)
 
-    if is_vaapi then
-        table.insert(args, "-qp")
-        table.insert(args, tostring(opts.vaapi_qp))
-    else
-        table.insert(args, "-crf")
-        table.insert(args, tostring(opts.video_crf))
-        table.insert(args, "-preset")
-        table.insert(args, opts.video_preset)
-        table.insert(args, "-pix_fmt")
-        table.insert(args, "yuv420p")
+        if profile.video_mode == "gif_palette" then
+            table.insert(args, "-loop")
+            table.insert(args, "0")
+        elseif profile.video_mode == "webp" then
+            table.insert(args, "-lossless")
+            table.insert(args, "0")
+            table.insert(args, "-q:v")
+            table.insert(args, "75")
+            table.insert(args, "-loop")
+            table.insert(args, "0")
+        elseif profile.video_mode == "apng" then
+            table.insert(args, "-plays")
+            table.insert(args, "0")
+        elseif profile.video_mode == "vp9" then
+            table.insert(args, "-crf")
+            table.insert(args, tostring(opts.video_crf))
+            table.insert(args, "-b:v")
+            table.insert(args, "0")
+            table.insert(args, "-deadline")
+            table.insert(args, "good")
+            table.insert(args, "-row-mt")
+            table.insert(args, "1")
+            table.insert(args, "-pix_fmt")
+            table.insert(args, "yuv420p")
+        elseif profile.video_mode == "qscale" then
+            table.insert(args, "-q:v")
+            table.insert(args, profile.video_q or "4")
+            table.insert(args, "-pix_fmt")
+            table.insert(args, "yuv420p")
+        elseif is_vaapi then
+            table.insert(args, "-qp")
+            table.insert(args, tostring(opts.vaapi_qp))
+        else
+            table.insert(args, "-crf")
+            table.insert(args, tostring(opts.video_crf))
+            table.insert(args, "-preset")
+            table.insert(args, opts.video_preset)
+            table.insert(args, "-pix_fmt")
+            table.insert(args, "yuv420p")
+        end
     end
 
-    if has_audio then
+    if any_audio then
+        local a_codec = profile.audio_codec or opts.audio_encoder
         table.insert(args, "-c:a")
-        table.insert(args, opts.audio_encoder)
-        table.insert(args, "-b:a")
-        table.insert(args, opts.audio_bitrate)
+        table.insert(args, a_codec)
+        if profile.audio_mode == "vorbis_q" then
+            table.insert(args, "-q:a")
+            table.insert(args, profile.audio_q or "5")
+        elseif profile.audio_mode ~= "pcm" and a_codec ~= "pcm_s16le" then
+            table.insert(args, "-b:a")
+            table.insert(args, opts.audio_bitrate)
+        end
+        if profile.audio_rate then
+            table.insert(args, "-ar")
+            table.insert(args, tostring(profile.audio_rate))
+        end
+        if profile.audio_channels then
+            table.insert(args, "-ac")
+            table.insert(args, tostring(profile.audio_channels))
+        end
     end
 
-    table.insert(args, "-movflags")
-    table.insert(args, "+faststart")
+    if not profile.is_image then
+        table.insert(args, "-max_muxing_queue_size")
+        table.insert(args, "4096")
+    end
+    if profile.movflags then
+        table.insert(args, "-movflags")
+        table.insert(args, profile.movflags)
+    end
     table.insert(args, out_path)
 
     return args, "Filtergraph"
@@ -1374,53 +2161,85 @@ local function run_export()
         state.export_clear_timer = nil
     end
 
-    local out_path = build_unique_output_path()
-    local args, mode_label = build_export_command(kept, out_path)
+    local out_path, src_ext, out_ext = build_unique_output_path()
 
-    state.export_running    = true
-    state.export_start_wall = mp.get_time()
-    state.export_mode       = mode_label
-    state.export_out_path   = out_path
-    state.export_status     = "running"
-    state.export_message    = string.format("Exporting (%s)...", mode_label)
+    local function launch_attempt(force_reencode)
+        local args, mode_label = build_export_command(kept, out_path, src_ext, out_ext, force_reencode)
 
-    msg.info("Running FFmpeg export: " .. table.concat(args, " "))
-    export_ticker:resume()
-    render_status_badge()
-    schedule_render()
+        state.export_running    = true
+        if not force_reencode then
+            state.export_start_wall = mp.get_time()
+        end
+        state.export_mode       = force_reencode and "Filtergraph (Auto-Fallback)" or mode_label
+        state.export_out_path   = out_path
+        state.export_status     = "running"
+        state.export_message    = force_reencode
+            and "Copy unsupported · Re-encoding..."
+            or string.format("Exporting (%s)...", mode_label)
 
-    state.export_cmd = mp.command_native_async({
-        name           = "subprocess",
-        playback_only  = false,
-        capture_stdout = true,
-        capture_stderr = true,
-        args           = args,
-    }, function(success, result, err)
-        export_ticker:stop()
-        state.export_cmd = nil
-        state.export_running = false
+        msg.info("Running FFmpeg export: " .. table.concat(args, " "))
+        export_ticker:resume()
+        render_status_badge()
+        schedule_render()
 
-        local elapsed = mp.get_time() - state.export_start_wall
-        if success and result and result.status == 0 then
-            state.last_export_path = out_path
-            state.export_status    = "success"
-            state.export_message   = string.format("Export Complete (%s · %.1fs)", mode_label, elapsed)
-            msg.info("Export succeeded: " .. out_path)
-            if opts.preview_after_export then
-                preview_last_export()
+        state.export_cmd = mp.command_native_async({
+            name           = "subprocess",
+            playback_only  = false,
+            capture_stdout = true,
+            capture_stderr = true,
+            args           = args,
+        }, function(success, result, err)
+            state.export_cmd = nil
+
+            -- If user clicked Cancel, export_running is already false
+            if not state.export_running then
+                export_ticker:stop()
+                return
             end
-            state.export_clear_timer = mp.add_timeout(8, clear_export_status)
-        else
+
+            if success and result and result.status == 0 then
+                export_ticker:stop()
+                state.export_running   = false
+                state.last_export_path = out_path
+                state.export_status    = "success"
+                local elapsed = mp.get_time() - state.export_start_wall
+                local done_mode = force_reencode and "Safe Re-encode" or mode_label
+                state.export_message   = string.format("Export Complete (%s · %.1fs)", done_mode, elapsed)
+                msg.info("Export succeeded: " .. out_path)
+                if opts.preview_after_export then
+                    preview_last_export()
+                end
+                state.export_clear_timer = mp.add_timeout(8, clear_export_status)
+                render_status_badge()
+                schedule_render()
+                return
+            end
+
+            -- Automatic fallback from Lossless Copy -> Container-Matched Filtergraph
+            local can_retry = (not force_reencode)
+                and mode_label == "Lossless Copy"
+                and string.lower(tostring(opts.export_mode or "auto")) ~= "copy"
+            if can_retry then
+                msg.warn("Lossless copy failed on this format; retrying with Filtergraph re-encode...")
+                pcall(os.remove, out_path)
+                launch_attempt(true)
+                return
+            end
+
+            export_ticker:stop()
+            state.export_running = false
             state.export_status  = "error"
+            pcall(os.remove, out_path)
             local detail = err or (result and result.stderr and result.stderr:match("[^\r\n]+$")) or "ffmpeg failed"
             state.export_message = "Export Failed: " .. truncate_text(detail, 46)
             msg.error("FFmpeg export failed:\n" .. tostring(result and result.stderr or err))
             state.export_clear_timer = mp.add_timeout(10, clear_export_status)
-        end
+            render_status_badge()
+            schedule_render()
+        end)
+    end
 
-        render_status_badge()
-        schedule_render()
-    end)
+    launch_attempt(false)
 end
 
 --------------------------------------------------------------------------------
@@ -1663,12 +2482,13 @@ local function draw_help_shortcuts_col(ass, x, y, w, h, show_heading)
         { opts.theme_key,                                       "Cycle OSD color theme preset" },
         { opts.split_key,                                       "Split section at playhead" },
         { opts.set_start_key .. "  /  " .. opts.set_end_key,    "Set section In / Out to playhead" },
+        { opts.move_left_key .. " / Right",                     "Move / arrange active section order" },
+        { opts.join_key,                                        "Add / combine another video clip" },
         { opts.delete_key,                                      "Cut (drop) or restore section" },
         { opts.play_pause_key,                                  "Play / Pause playback" },
         { opts.step_back_key .. " / " .. opts.step_fwd_key,     "Step backward / forward 1 frame" },
         { opts.prev_section_key .. " / " .. opts.next_section_key, "Select previous / next section" },
         { opts.snap_key .. "  /  " .. opts.loop_key,            "Keyframe Snap / Loop section" },
-        { opts.mute_key .. "  /  " .. opts.audio_cycle_key,     "Mute audio / Cycle audio track" },
         { opts.export_key .. "  /  " .. opts.preview_export_key,"Smart Export / Preview in ffplay" },
     }
 
@@ -1708,16 +2528,17 @@ local function draw_help_guide_col(ass, x, y, w, h)
     local kf_info = state.kf_probing and "Scanning..." or (#state.keyframes .. " keyframes loaded")
 
     local entries = {
-        { heading = "MOUSE & TIMELINE" },
-        { label = "Click section",  text = "Select & drag anywhere to scrub video" },
+        { heading = "MOUSE, ARRANGE & COMBINE" },
+        { label = "Drag section",   text = "Drag block body horizontally to rearrange" },
         { label = "Drag edge",      text = "Resize boundary (links adjacent cuts)" },
-        { label = "Playhead/Wheel", text = "Drag red cap or scroll wheel (Shift=1f)" },
+        { label = "Playhead/Wheel", text = "Drag red cap/ruler or wheel (Shift=1f)" },
+        { label = "Combine clips",  text = "Press j (+Vid) to append & arrange 2+ videos" },
         { heading = "SMART EXPORT & PREVIEW" },
-        { label = "Lossless Copy",  text = "Single 1.0x cut exports via -c copy" },
-        { label = "Filtergraph",    text = "Speed != 1.0x or cuts use trim + atempo" },
-        { label = "Live Preview",   text = "Syncs mpv speed & skips dropped cuts" },
+        { label = "Lossless Copy",  text = "1.0x single cut copies stream (+auto fallback)" },
+        { label = "All Formats",    text = "Normalizes mixed resolutions & audio across clips" },
+        { label = "Live Preview",   text = "Switches clips & skips cuts automatically" },
         { heading = "PORTABLE TOOLS & STATUS" },
-        { label = "ffmpeg",         text = bin_f .. " · encoder: " .. opts.video_encoder },
+        { label = "ffmpeg",         text = bin_f .. " · " .. #state.sources .. " clip(s) · " .. opts.video_encoder },
         { label = "ffprobe/play",   text = bin_p .. " / " .. bin_y .. " · " .. kf_info },
         { label = "Output",         text = out_desc },
     }
@@ -1867,20 +2688,21 @@ local function render_ui()
     local sec = get_active_section()
     local kept = get_kept_sections()
     local fast_copy = can_use_fast_copy(kept)
-    local export_mode_full  = (#kept == 0 and "Nothing to Export") or (fast_copy and "Lossless Copy" or "Filtergraph")
-    local export_mode_short = (#kept == 0 and "None") or (fast_copy and "Copy" or "Filter")
-
-    local info_fs = tier == "full" and 14 or (tier == "compact" and 12 or 11)
-    local info_y  = L.row_info_y + math.floor(L.info_h / 2)
+    local slots, total_tl_dur = get_timeline_slots()
+    local disp_dur = (total_tl_dur > 0) and total_tl_dur or math.max(0, state.duration or 0)
+    local multi_clips = (#state.sources > 1)
+    local cur_src_idx = state.current_src_idx or 1
 
     if sec then
         local orig_dur   = math.max(0, sec.end_time - sec.start_time)
         local adj_dur    = orig_dur / sec.speed
         local status_lbl = sec.excluded and "CUT" or "KEPT"
+        local clip_tag   = multi_clips and string.format("V%d · ", sec.src_idx or 1) or ""
         local info_left
         if tier == "full" then
             info_left = string.format(
-                "Section %d/%d [%s]   Start %s   End %s   Orig %s   Adj %s   %s",
+                "%sSection %d/%d [%s]   Start %s   End %s   Orig %s   Adj %s   %s",
+                clip_tag,
                 state.active_section,
                 #state.sections,
                 sec.excluded and "DROPPED" or "KEPT",
@@ -1892,7 +2714,8 @@ local function render_ui()
             )
         elseif tier == "compact" then
             info_left = string.format(
-                "#%d/%d [%s] %s-%s · %s (%s)",
+                "%s#%d/%d [%s] %s-%s · %s (%s)",
+                clip_tag,
                 state.active_section,
                 #state.sections,
                 status_lbl,
@@ -1904,7 +2727,8 @@ local function render_ui()
         else
             if L.track_w < 380 then
                 info_left = string.format(
-                    "#%d/%d %s %s-%s %s",
+                    "%s#%d/%d %s %s-%s %s",
+                    clip_tag,
                     state.active_section,
                     #state.sections,
                     status_lbl,
@@ -1914,7 +2738,8 @@ local function render_ui()
                 )
             else
                 info_left = string.format(
-                    "#%d/%d [%s] %s-%s · %s",
+                    "%s#%d/%d [%s] %s-%s · %s",
+                    clip_tag,
                     state.active_section,
                     #state.sections,
                     status_lbl,
@@ -1930,23 +2755,24 @@ local function render_ui()
     end
 
     local kf_info = state.kf_probing and "KF..." or string.format("%d KF", #state.keyframes)
+    local clips_badge = multi_clips and string.format("%d Videos · ", #state.sources) or ""
     local info_right
     if tier == "full" then
         info_right = string.format(
-            "%s  ·  %d/%d Kept  ·  Out %s  ·  %s",
-            kf_info, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_full
+            "%s%s  ·  %d/%d Kept  ·  Out %s  ·  %s",
+            clips_badge, kf_info, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_full
         )
     elseif tier == "compact" then
         info_right = string.format(
-            "%d/%d Kept · Out %s · %s",
-            #kept, #state.sections, format_time(get_total_export_duration()), export_mode_short
+            "%s%d/%d Kept · Out %s · %s",
+            clips_badge, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_short
         )
     elseif L.track_w < 380 then
         info_right = string.format("Out %s", format_time_short(get_total_export_duration()))
     else
         info_right = string.format(
-            "Out %s · %s",
-            format_time_short(get_total_export_duration()), export_mode_short
+            "%sOut %s · %s",
+            clips_badge, format_time_short(get_total_export_duration()), export_mode_short
         )
     end
     draw_text(ass, L.track_x + L.track_w, info_y, info_right, math.max(10, info_fs - 1), opts.text_muted, 6, false)
@@ -1956,13 +2782,13 @@ local function render_ui()
     ----------------------------------------------------------------------------
     draw_rect(ass, L.track_x, L.ruler_y, L.track_w, L.ruler_h, opts.track_bg, "20", 3)
 
-    if state.duration > 0 then
+    if disp_dur > 0 then
         local ticks = tier == "full" and 8 or (tier == "compact" and 4 or 2)
         local ruler_fs = L.tight_h and 10 or (tier == "full" and 11 or 10)
         for i = 0, ticks do
             local frac = i / ticks
             local tx = L.track_x + frac * L.track_w
-            local ts = frac * state.duration
+            local ts = frac * disp_dur
             draw_rect(ass, tx, L.ruler_y + L.ruler_h - 4, 1, 4, opts.text_muted, "60", 0)
             local align = (i == 0 and 7) or (i == ticks and 9) or 8
             local lbl = (tier == "mini") and format_time_short(ts) or format_time(ts)
@@ -1971,15 +2797,21 @@ local function render_ui()
     end
 
     ----------------------------------------------------------------------------
-    -- Row 3: Multi-Section Timeline Track
+    -- Row 3: Multi-Section Arranged Timeline Track
     ----------------------------------------------------------------------------
     draw_rect(ass, L.track_x, L.timeline_y, L.track_w, L.timeline_h, opts.track_bg, "10", 4, opts.panel_border, 1)
 
-    for i, s in ipairs(state.sections) do
-        local sx = time_to_x(s.start_time)
-        local ex = time_to_x(s.end_time)
+    local is_reordering = state.dragging and state.dragging.kind == "reorder"
+    local dragged_sec_idx = is_reordering and state.dragging.sec_idx or nil
+
+    for _, sl in ipairs(slots) do
+        local i = sl.sec_idx
+        local s = sl.sec
+        local sx = time_to_x(sl.slot_start, disp_dur)
+        local ex = time_to_x(sl.slot_end, disp_dur)
         local sw = math.max(4, ex - sx)
         local is_active = (i == state.active_section)
+        local is_dragged = (dragged_sec_idx == i)
 
         local fill = opts.seg_normal_color
         if s.excluded then
@@ -1992,7 +2824,8 @@ local function render_ui()
 
         local border_col = is_active and opts.seg_active_border or opts.panel_bg
         local border_w   = is_active and 2 or 1
-        draw_rect(ass, sx, L.timeline_y + 2, sw, L.timeline_h - 4, fill, s.excluded and "30" or "18", 3, border_col, border_w)
+        local fill_alpha = is_dragged and "90" or (s.excluded and "30" or "18")
+        draw_rect(ass, sx, L.timeline_y + 2, sw, L.timeline_h - 4, fill, fill_alpha, 3, border_col, border_w)
 
         if s.excluded then
             draw_excluded_hatch(ass, sx, L.timeline_y + 2, sw, L.timeline_h - 4)
@@ -2007,14 +2840,15 @@ local function render_ui()
             draw_rect(ass, ex - 5, L.timeline_y + grip_pad, 3, L.timeline_h - grip_pad * 2, grip_col, grip_alpha, 1)
         end
 
-        -- Speed / status badge inside segment block
+        -- Speed / clip / status badge inside segment block
+        local v_prefix = multi_clips and string.format("V%d·", s.src_idx or 1) or ""
         local badge_label = s.excluded and "CUT" or format_speed(s.speed)
         if sw >= 74 and L.timeline_h >= 40 then
             draw_text(
                 ass,
                 sx + sw / 2,
                 L.timeline_y + L.timeline_h / 2 - 7,
-                string.format("#%d  %s", i, badge_label),
+                string.format("%s#%d %s", v_prefix, i, badge_label),
                 tier == "full" and 13 or 12,
                 s.excluded and opts.text_muted or opts.text_color,
                 5,
@@ -2036,7 +2870,7 @@ local function render_ui()
                 ass,
                 sx + sw / 2,
                 L.timeline_y + L.timeline_h / 2,
-                badge_label,
+                v_prefix .. badge_label,
                 tier == "mini" and 11 or 12,
                 s.excluded and opts.text_muted or opts.text_color,
                 5,
@@ -2045,28 +2879,56 @@ local function render_ui()
         end
     end
 
-    -- Keyframe tick marks overlaid along timeline
-    if #state.keyframes > 0 and state.duration > 0 then
+    -- Keyframe tick marks mapped per arranged section slot
+    if disp_dur > 0 and #slots > 0 then
         local last_kf_x = -999
         local tick_h = math.min(9, math.floor(L.timeline_h * 0.22))
         ass:new_event()
         ass:pos(0, 0)
         ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H%s&\\1a&H65&}", opts.keyframe_color))
         ass:draw_start()
-        for _, kf in ipairs(state.keyframes) do
-            local kx = time_to_x(kf)
-            if (kx - last_kf_x) >= 3.0 then
-                ass:rect_cw(kx - 0.6, L.timeline_y + 1, kx + 0.6, L.timeline_y + 1 + tick_h)
-                ass:rect_cw(kx - 0.6, L.timeline_y + L.timeline_h - 1 - tick_h, kx + 0.6, L.timeline_y + L.timeline_h - 1)
-                last_kf_x = kx
+        for _, sl in ipairs(slots) do
+            local s = sl.sec
+            local s_src = get_section_source(s)
+            local kfs = (s_src and s_src.keyframes) or ((s.src_idx or 1) == cur_src_idx and state.keyframes) or {}
+            for _, kf in ipairs(kfs) do
+                if kf >= s.start_time and kf <= s.end_time then
+                    local kx = time_to_x(sl.slot_start + (kf - s.start_time), disp_dur)
+                    if (kx - last_kf_x) >= 3.0 then
+                        ass:rect_cw(kx - 0.6, L.timeline_y + 1, kx + 0.6, L.timeline_y + 1 + tick_h)
+                        ass:rect_cw(kx - 0.6, L.timeline_y + L.timeline_h - 1 - tick_h, kx + 0.6, L.timeline_y + L.timeline_h - 1)
+                        last_kf_x = kx
+                    end
+                end
             end
         end
         ass:draw_stop()
     end
 
-    -- Playhead line + prominent grab cap
-    if state.duration > 0 then
-        local px = time_to_x(state.time_pos)
+    -- Drag-to-Reorder drop insertion indicator & floating ghost block
+    if is_reordering and state.dragging.drop_idx then
+        local drop_idx = clamp(state.dragging.drop_idx, 1, #slots)
+        local target_sl = slots[drop_idx]
+        local drop_x
+        if drop_idx > state.dragging.sec_idx then
+            drop_x = time_to_x(target_sl.slot_end, disp_dur)
+        else
+            drop_x = time_to_x(target_sl.slot_start, disp_dur)
+        end
+        draw_rect(ass, drop_x - 2, L.timeline_y - 4, 4, L.timeline_h + 8, opts.accent_color, "00", 1, opts.seg_active_border, 1)
+
+        local drag_s = state.sections[dragged_sec_idx]
+        local ghost_w = clamp(state.dragging.ghost_w or 76, 54, math.min(180, L.track_w * 0.4))
+        local ghost_x = clamp(state.mouse_x - ghost_w / 2, L.track_x, L.track_x + L.track_w - ghost_w)
+        local ghost_lbl = string.format("#%d -> Pos #%d", dragged_sec_idx, drop_idx)
+        draw_rect(ass, ghost_x, L.timeline_y - 2, ghost_w, L.timeline_h + 4, opts.accent_color, "35", 4, opts.seg_active_border, 1.5)
+        draw_text(ass, ghost_x + ghost_w / 2, L.timeline_y + L.timeline_h / 2, ghost_lbl, 11, opts.text_color, 5, true)
+    end
+
+    -- Playhead line + prominent grab cap mapped onto arranged timeline
+    if disp_dur > 0 then
+        local tl_pos = source_to_timeline(state.time_pos, state.active_section)
+        local px = time_to_x(tl_pos, disp_dur)
         local is_scrubbing = state.dragging and state.dragging.kind == "scrub"
         local ph_hover = is_scrubbing or (
             math.abs(state.mouse_x - px) <= 12
@@ -2089,16 +2951,25 @@ local function render_ui()
     end
 
     -- Hover Timestamp & Keyframe Tooltip (floats cleanly above dock, never collides with info text)
-    if state.duration > 0 and point_in_rect(state.mouse_x, state.mouse_y, L.track_x, L.ruler_y, L.track_w, L.ruler_h + L.timeline_h + 4) then
-        local raw_t = x_to_time(state.mouse_x)
-        local disp_t, is_kf = find_nearest_keyframe(raw_t)
-        local h_idx = find_section_at_time(disp_t)
-        local tip_text = format_time(disp_t, true)
-        if is_kf then tip_text = tip_text .. " [KF]" end
-        if h_idx then tip_text = tip_text .. string.format(" · #%d", h_idx) end
+    if disp_dur > 0 and point_in_rect(state.mouse_x, state.mouse_y, L.track_x, L.ruler_y, L.track_w, L.ruler_h + L.timeline_h + 4) then
+        local raw_tl_t = x_to_time(state.mouse_x, disp_dur)
+        local h_idx, h_sec, src_t = timeline_to_source(raw_tl_t)
+        local s_src = h_sec and get_section_source(h_sec)
+        local disp_t, is_kf = find_nearest_keyframe(src_t or raw_tl_t, s_src and s_src.keyframes)
+        local tip_text
+        if is_reordering and state.dragging.drop_idx then
+            tip_text = string.format("Drop #%d -> Pos #%d", dragged_sec_idx, state.dragging.drop_idx)
+        else
+            tip_text = format_time(disp_t, true)
+            if is_kf then tip_text = tip_text .. " [KF]" end
+            if h_idx then
+                local vp = multi_clips and string.format("V%d ", (h_sec and h_sec.src_idx) or 1) or ""
+                tip_text = tip_text .. string.format(" · %s#%d", vp, h_idx)
+            end
+        end
 
         local tip_fs = tier == "mini" and 11 or 12
-        local tip_w  = math.min(L.track_w, math.max(116, math.floor(#tip_text * tip_fs * 0.64 + 18)))
+        local tip_w  = math.min(L.track_w, math.max(122, math.floor(#tip_text * tip_fs * 0.64 + 18)))
         local tip_h  = tier == "mini" and 20 or 23
         local tip_x  = clamp(state.mouse_x - tip_w / 2, L.track_x, L.track_x + L.track_w - tip_w)
         local tip_y  = math.max(4, L.panel_y - tip_h - 5)
@@ -2151,19 +3022,22 @@ local function render_ui()
     if tier == "full" or tier == "compact" then
         local full = (tier == "full")
         local row_ctrl = {
-            { id = "play",      label = state.paused and "Play" or "Pause", weight = full and 1.25 or 1.2, on_click = function() mp.command("cycle pause") end },
-            { id = "step_back", label = "-1f",                              weight = 0.72,                 on_click = function() mp.command("frame-back-step") end },
-            { id = "step_fwd",  label = "+1f",                              weight = 0.72,                 on_click = function() mp.command("frame-step") end },
-            { id = "prev_sec",  label = full and "< Sec" or "<",            weight = full and 0.95 or 0.7, disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
-            { id = "next_sec",  label = full and "Sec >" or ">",            weight = full and 0.95 or 0.7, disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
-            { id = "loop",      label = full and (state.loop_active and "Loop: ON" or "Loop: OFF") or "Loop", weight = full and 1.4 or 1.1, active = state.loop_active, on_click = toggle_loop },
-            { id = "split",     label = full and "Split (s)" or "Split",    weight = full and 1.35 or 1.15, on_click = split_at_playhead },
-            { id = "set_in",    label = full and "In [" or "[",             weight = full and 0.95 or 0.65, on_click = function() set_active_boundary("start") end },
-            { id = "set_out",   label = full and "Out ]" or "]",            weight = full and 1.0 or 0.65,  on_click = function() set_active_boundary("end") end },
-            { id = "exclude",   label = is_excluded and (full and "Restore" or "Keep") or (full and "Cut/Drop" or "Cut"), weight = full and 1.4 or 1.05, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
-            { id = "snap",      label = full and (state.snap_keyframes and "Snap KF: ON" or "Snap KF: OFF") or "KF", weight = full and 1.65 or 0.85, active = state.snap_keyframes, on_click = toggle_snap },
-            { id = "skip_cuts", label = full and (state.skip_excluded and "Skip Cuts: ON" or "Skip Cuts: OFF") or "Skip", weight = full and 1.75 or 1.05, active = state.skip_excluded, on_click = toggle_skip_excluded },
-            { id = "reset",     label = full and "Reset" or "Rst",          weight = full and 1.1 or 0.85, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
+            { id = "play",      label = state.paused and "Play" or "Pause", weight = full and 1.15 or 1.1, on_click = function() mp.command("cycle pause") end },
+            { id = "step_back", label = "-1f",                              weight = 0.65,                on_click = function() mp.command("frame-back-step") end },
+            { id = "step_fwd",  label = "+1f",                              weight = 0.65,                on_click = function() mp.command("frame-step") end },
+            { id = "prev_sec",  label = full and "< Sec" or "<",            weight = full and 0.85 or 0.65, disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
+            { id = "next_sec",  label = full and "Sec >" or ">",            weight = full and 0.85 or 0.65, disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
+            { id = "move_left", label = full and "< Mv" or "<Mv",            weight = 0.78, disabled = #state.sections <= 1 or state.active_section <= 1, on_click = function() shift_active_section(-1) end },
+            { id = "move_right",label = full and "Mv >" or "Mv>",            weight = 0.78, disabled = #state.sections <= 1 or state.active_section >= #state.sections, on_click = function() shift_active_section(1) end },
+            { id = "split",     label = full and "Split (s)" or "Split",    weight = full and 1.2 or 1.05, on_click = split_at_playhead },
+            { id = "set_in",    label = full and "In [" or "[",             weight = full and 0.8 or 0.6,  on_click = function() set_active_boundary("start") end },
+            { id = "set_out",   label = full and "Out ]" or "]",            weight = full and 0.85 or 0.6, on_click = function() set_active_boundary("end") end },
+            { id = "exclude",   label = is_excluded and (full and "Restore" or "Keep") or (full and "Cut/Drop" or "Cut"), weight = full and 1.25 or 0.95, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
+            { id = "join_vid",  label = full and "+ Vid (j)" or "+Vid",     weight = full and 1.25 or 0.95, active = multi_clips, on_click = pick_and_add_video },
+            { id = "loop",      label = full and (state.loop_active and "Loop: ON" or "Loop: OFF") or "Loop", weight = full and 1.25 or 0.95, active = state.loop_active, on_click = toggle_loop },
+            { id = "snap",      label = full and (state.snap_keyframes and "Snap KF: ON" or "Snap KF: OFF") or "KF", weight = full and 1.4 or 0.75, active = state.snap_keyframes, on_click = toggle_snap },
+            { id = "skip_cuts", label = full and (state.skip_excluded and "Skip: ON" or "Skip: OFF") or "Skip", weight = full and 1.3 or 0.85, active = state.skip_excluded, on_click = toggle_skip_excluded },
+            { id = "reset",     label = full and "Reset" or "Rst",          weight = full and 0.95 or 0.75, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
         }
         layout_button_row(ass, row_ctrl, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
 
@@ -2230,33 +3104,32 @@ local function render_ui()
     else
         -- Mini / Portrait tier: 3 uncluttered rows so buttons stay wide & readable even at 320px width
         local row_a = {
-            { id = "play",      label = state.paused and "Play" or "Pause", weight = 1.4, on_click = function() mp.command("cycle pause") end },
-            { id = "step_back", label = "-1f",                              weight = 0.9, on_click = function() mp.command("frame-back-step") end },
-            { id = "step_fwd",  label = "+1f",                              weight = 0.9, on_click = function() mp.command("frame-step") end },
-            { id = "prev_sec",  label = "<",                                weight = 0.8, disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
-            { id = "next_sec",  label = ">",                                weight = 0.8, disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
-            { id = "split",     label = "Split",                            weight = 1.3, on_click = split_at_playhead },
-            { id = "set_in",    label = "[",                                weight = 0.75, on_click = function() set_active_boundary("start") end },
-            { id = "set_out",   label = "]",                                weight = 0.75, on_click = function() set_active_boundary("end") end },
+            { id = "play",      label = state.paused and "Play" or "Pause", weight = 1.3, on_click = function() mp.command("cycle pause") end },
+            { id = "step_back", label = "-1f",                              weight = 0.8, on_click = function() mp.command("frame-back-step") end },
+            { id = "step_fwd",  label = "+1f",                              weight = 0.8, on_click = function() mp.command("frame-step") end },
+            { id = "move_left", label = "<Mv",                              weight = 0.85, disabled = #state.sections <= 1 or state.active_section <= 1, on_click = function() shift_active_section(-1) end },
+            { id = "move_right",label = "Mv>",                              weight = 0.85, disabled = #state.sections <= 1 or state.active_section >= #state.sections, on_click = function() shift_active_section(1) end },
+            { id = "split",     label = "Split",                            weight = 1.15, on_click = split_at_playhead },
+            { id = "set_in",    label = "[",                                weight = 0.65, on_click = function() set_active_boundary("start") end },
+            { id = "set_out",   label = "]",                                weight = 0.65, on_click = function() set_active_boundary("end") end },
         }
         layout_button_row(ass, row_a, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
 
         local row_b = {
-            { id = "exclude",   label = is_excluded and "Keep" or "Cut", weight = 1.15, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
-            { id = "loop",      label = "Loop",                          weight = 1.05, active = state.loop_active, on_click = toggle_loop },
-            { id = "snap",      label = "KF",                            weight = 0.85, active = state.snap_keyframes, on_click = toggle_snap },
-            { id = "skip_cuts", label = "Skip",                          weight = 1.0,  active = state.skip_excluded, on_click = toggle_skip_excluded },
-            { id = "spd_minus", label = "-",                             weight = 0.7,  disabled = not sec or cur_spd <= opts.min_speed, on_click = function() step_active_section_speed(-opts.speed_step) end },
-            { id = "spd_plus",  label = "+",                             weight = 0.7,  disabled = not sec or cur_spd >= opts.max_speed, on_click = function() step_active_section_speed(opts.speed_step) end },
+            { id = "exclude",   label = is_excluded and "Keep" or "Cut", weight = 1.0, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
+            { id = "join_vid",  label = "+Vid",                          weight = 1.0, active = multi_clips, on_click = pick_and_add_video },
+            { id = "loop",      label = "Loop",                          weight = 0.9, active = state.loop_active, on_click = toggle_loop },
+            { id = "snap",      label = "KF",                            weight = 0.75, active = state.snap_keyframes, on_click = toggle_snap },
+            { id = "spd_minus", label = "-",                             weight = 0.65, disabled = not sec or cur_spd <= opts.min_speed, on_click = function() step_active_section_speed(-opts.speed_step) end },
+            { id = "spd_plus",  label = "+",                             weight = 0.65, disabled = not sec or cur_spd >= opts.max_speed, on_click = function() step_active_section_speed(opts.speed_step) end },
         }
-        -- Show 3 core speed presets in mini tier to keep button targets wide
         local mini_presets = { 0.5, 1.0, 2.0 }
         for i, preset in ipairs(mini_presets) do
             local is_cur = sec and math.abs(cur_spd - preset) < 0.005
             table.insert(row_b, {
                 id       = "spd_m_" .. i,
                 label    = format_speed(preset),
-                weight   = 0.95,
+                weight   = 0.9,
                 active   = is_cur,
                 on_click = function() set_active_section_speed(preset) end,
             })
@@ -2302,21 +3175,25 @@ local function find_handle_hit(mx, my)
         return nil
     end
 
+    local slots, total_tl_dur = get_timeline_slots()
+    if #slots == 0 or total_tl_dur <= 0 then return nil end
+
     -- Prioritize active section handles first so overlapping edges favor selection
     local order = {}
-    if state.sections[state.active_section] then
+    if slots[state.active_section] then
         table.insert(order, state.active_section)
     end
-    for i = 1, #state.sections do
+    for i = 1, #slots do
         if i ~= state.active_section then
             table.insert(order, i)
         end
     end
 
     for _, i in ipairs(order) do
-        local s = state.sections[i]
-        local sx = time_to_x(s.start_time)
-        local ex = time_to_x(s.end_time)
+        local sl = slots[i]
+        local s = sl.sec
+        local sx = time_to_x(sl.slot_start, total_tl_dur)
+        local ex = time_to_x(sl.slot_end, total_tl_dur)
         local sw = ex - sx
         local hit_w = math.min(L.handle_hit_w, math.max(3, sw * 0.35))
         local dist_s = math.abs(mx - sx)
@@ -2324,13 +3201,13 @@ local function find_handle_hit(mx, my)
 
         if dist_s <= hit_w and dist_s <= dist_e then
             local prev = state.sections[i - 1]
-            local linked = (prev and math.abs(prev.end_time - s.start_time) < 0.02) and (i - 1) or nil
-            return { kind = "start", sec_idx = i, linked_idx = linked }
+            local linked = (prev and (prev.src_idx or 1) == (s.src_idx or 1) and math.abs(prev.end_time - s.start_time) < 0.02) and (i - 1) or nil
+            return { kind = "start", sec_idx = i, linked_idx = linked, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
         end
         if dist_e <= hit_w then
             local nxt = state.sections[i + 1]
-            local linked = (nxt and math.abs(nxt.start_time - s.end_time) < 0.02) and (i + 1) or nil
-            return { kind = "end", sec_idx = i, linked_idx = linked }
+            local linked = (nxt and (nxt.src_idx or 1) == (s.src_idx or 1) and math.abs(nxt.start_time - s.end_time) < 0.02) and (i + 1) or nil
+            return { kind = "end", sec_idx = i, linked_idx = linked, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
         end
     end
     return nil
@@ -2349,11 +3226,21 @@ local function flush_pending_seek()
     end
 end
 
-local function scrub_seek_to(t, force_exact)
-    if state.duration <= 0 then return end
-    local target = clamp(t, 0, math.max(0, state.duration - 0.001))
-    state.time_pos = target
+local function scrub_seek_to(t, force_exact, target_src_idx)
+    local s_idx = target_src_idx or state.current_src_idx or 1
+    local src_obj = state.sources[s_idx]
+    local dur = (src_obj and src_obj.duration > 0) and src_obj.duration or state.duration
+    if dur <= 0 then return end
 
+    local target = clamp(t, 0, math.max(0, dur - 0.001))
+    if s_idx ~= (state.current_src_idx or 1) then
+        if force_exact then
+            switch_mpv_to_source(s_idx, target, state.paused)
+        end
+        return
+    end
+
+    state.time_pos = target
     local now = mp.get_time()
     if force_exact or (now - state.last_seek_wall) >= 0.035 then
         if state.seek_flush_timer then
@@ -2379,27 +3266,73 @@ local function stop_drag_poll()
     state.last_drag_mx = -1
 end
 
+local function compute_drop_slot_index(mx)
+    local slots, total_tl_dur = get_timeline_slots()
+    if #slots == 0 or total_tl_dur <= 0 then return 1 end
+    for _, sl in ipairs(slots) do
+        local sx = time_to_x(sl.slot_start, total_tl_dur)
+        local ex = time_to_x(sl.slot_end, total_tl_dur)
+        local mid = (sx + ex) / 2
+        if mx < mid then
+            return sl.sec_idx
+        end
+    end
+    return #slots
+end
+
 local function apply_drag(mx)
     local drag = state.dragging
-    if not drag or state.duration <= 0 then return end
+    if not drag then return end
 
     state.last_drag_mx = mx
-    local raw_t = x_to_time(mx)
     local min_d = opts.min_section_duration
+    local total_tl_dur = drag.total_dur or get_timeline_duration()
+    if total_tl_dur <= 0 then return end
+
+    if drag.kind == "drag_pending" then
+        if math.abs(mx - (drag.start_mx or mx)) >= 7 then
+            local slots = get_timeline_slots()
+            local sl = slots[drag.sec_idx]
+            local gw = sl and (time_to_x(sl.slot_end, total_tl_dur) - time_to_x(sl.slot_start, total_tl_dur)) or 80
+            state.dragging = {
+                kind      = "reorder",
+                sec_idx   = drag.sec_idx,
+                drop_idx  = compute_drop_slot_index(mx),
+                ghost_w   = gw,
+                total_dur = total_tl_dur,
+            }
+            schedule_render()
+        end
+        return
+    elseif drag.kind == "reorder" then
+        drag.drop_idx = compute_drop_slot_index(mx)
+        schedule_render()
+        return
+    end
 
     if drag.kind == "scrub" then
-        -- Smooth 1:1 playhead scrubbing (never stuck on sparse keyframes)
-        scrub_seek_to(raw_t, false)
+        local tl_t = x_to_time(mx, total_tl_dur)
+        local s_idx, sec, src_t = timeline_to_source(tl_t)
+        if s_idx and sec then
+            state.active_section = s_idx
+            scrub_seek_to(src_t, false, sec.src_idx or 1)
+            drag.last_src_idx = sec.src_idx or 1
+            drag.last_src_t = src_t
+        else
+            scrub_seek_to(tl_t, false)
+        end
     elseif drag.kind == "start" then
-        local t = find_nearest_keyframe(raw_t)
         local sec = state.sections[drag.sec_idx]
         if not sec then return end
+        local sec_src = get_section_source(sec)
+        local tl_t = x_to_time(mx, total_tl_dur)
+        local slot_start = drag.slot_start or 0
+        local raw_src_t = sec.start_time + (tl_t - slot_start)
+        local t = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
         local prev = state.sections[drag.sec_idx - 1]
         local lo = 0
         if drag.linked_idx and prev then
             lo = prev.start_time + min_d
-        elseif prev then
-            lo = prev.end_time
         end
         local hi = sec.end_time - min_d
         local clamped = clamp(t, lo, hi)
@@ -2407,26 +3340,29 @@ local function apply_drag(mx)
         if drag.linked_idx and prev then
             prev.end_time = clamped
         end
-        scrub_seek_to(clamped, false)
+        scrub_seek_to(clamped, false, sec.src_idx or 1)
         sync_ab_loop()
     elseif drag.kind == "end" then
-        local t = find_nearest_keyframe(raw_t)
         local sec = state.sections[drag.sec_idx]
         if not sec then return end
+        local sec_src = get_section_source(sec)
+        local max_dur = (sec_src and sec_src.duration > 0) and sec_src.duration or state.duration
+        local tl_t = x_to_time(mx, total_tl_dur)
+        local slot_start = drag.slot_start or 0
+        local raw_src_t = sec.start_time + (tl_t - slot_start)
+        local t = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
         local nxt = state.sections[drag.sec_idx + 1]
         local lo = sec.start_time + min_d
-        local hi = state.duration
+        local hi = max_dur
         if drag.linked_idx and nxt then
             hi = nxt.end_time - min_d
-        elseif nxt then
-            hi = nxt.start_time
         end
         local clamped = clamp(t, lo, hi)
         sec.end_time = clamped
         if drag.linked_idx and nxt then
             nxt.start_time = clamped
         end
-        scrub_seek_to(clamped, false)
+        scrub_seek_to(clamped, false, sec.src_idx or 1)
         sync_ab_loop()
     end
 
@@ -2475,14 +3411,30 @@ local function on_mouse_left(event)
 
     if event.event == "up" then
         if state.dragging then
-            local finished_kind = state.dragging.kind
+            local finished = state.dragging
             stop_drag_poll()
             state.dragging = nil
-            if finished_kind == "scrub" then
-                scrub_seek_to(state.time_pos, true)
+
+            if finished.kind == "drag_pending" then
+                -- Plain click on section body: select section and seek to clicked frame
+                state.active_section = finished.sec_idx
+                scrub_seek_to(finished.clicked_src_t or state.time_pos, true, finished.clicked_src_idx)
+                sync_ab_loop()
+            elseif finished.kind == "reorder" then
+                if finished.drop_idx and finished.drop_idx ~= finished.sec_idx then
+                    move_section(finished.sec_idx, finished.drop_idx)
+                    mp.osd_message(string.format("Arranged Section #%d -> Pos #%d", finished.sec_idx, finished.drop_idx), 1.1)
+                end
+            elseif finished.kind == "scrub" then
+                if finished.last_src_idx and finished.last_src_idx ~= (state.current_src_idx or 1) then
+                    switch_mpv_to_source(finished.last_src_idx, finished.last_src_t or 0, state.paused)
+                else
+                    scrub_seek_to(state.time_pos, true)
+                end
             else
                 flush_pending_seek()
             end
+
             sync_preview_speed(state.time_pos)
             schedule_render()
         end
@@ -2512,11 +3464,14 @@ local function on_mouse_left(event)
         return
     end
 
-    -- 2. Check Playhead Cap grab (highest priority above timeline so playhead is always grabbable even on edges)
-    if state.duration > 0 then
-        local px = time_to_x(state.time_pos)
+    local total_tl_dur = get_timeline_duration()
+
+    -- 2. Check Playhead Cap grab (highest priority above timeline so playhead is always grabbable)
+    if total_tl_dur > 0 then
+        local tl_pos = source_to_timeline(state.time_pos, state.active_section)
+        local px = time_to_x(tl_pos, total_tl_dur)
         if math.abs(mx - px) <= 12 and my >= (L.ruler_y - 10) and my <= (L.timeline_y + 2) then
-            state.dragging = { kind = "scrub" }
+            state.dragging = { kind = "scrub", total_dur = total_tl_dur }
             apply_drag(mx)
             start_drag_poll()
             return
@@ -2525,7 +3480,7 @@ local function on_mouse_left(event)
 
     -- 3. Check ruler scrub strip (expanded slightly left/right for effortless scrubbing to 0% or 100%)
     if point_in_rect(mx, my, L.track_x - 8, L.ruler_y - 8, L.track_w + 16, L.ruler_h + 10) then
-        state.dragging = { kind = "scrub" }
+        state.dragging = { kind = "scrub", total_dur = total_tl_dur }
         apply_drag(mx)
         start_drag_poll()
         return
@@ -2541,18 +3496,26 @@ local function on_mouse_left(event)
         return
     end
 
-    -- 5. Check playhead shaft / section body -> select section & immediately allow drag-to-scrub
+    -- 5. Click/drag section body -> click seeks & selects; horizontal drag rearranges section order!
     if point_in_rect(mx, my, L.track_x - 4, L.timeline_y, L.track_w + 8, L.timeline_h + 4) then
-        local clicked_t = x_to_time(mx)
-        local idx = find_section_at_time(clicked_t)
-        if idx then
+        local tl_t = x_to_time(mx, total_tl_dur)
+        local idx, hit_sec, src_t = timeline_to_source(tl_t)
+        if idx and hit_sec then
             state.active_section = idx
             sync_ab_loop()
+            state.dragging = {
+                kind            = "drag_pending",
+                sec_idx         = idx,
+                start_mx        = mx,
+                start_my        = my,
+                clicked_src_t   = src_t,
+                clicked_src_idx = hit_sec.src_idx or 1,
+                total_dur       = total_tl_dur,
+            }
+            start_drag_poll()
+            schedule_render()
+            return
         end
-        state.dragging = { kind = "scrub" }
-        apply_drag(mx)
-        start_drag_poll()
-        return
     end
 end
 
@@ -2574,8 +3537,9 @@ end
 
 local function enable_forced_bindings()
     forced_bindings = {}
-    bind_forced("MBTN_LEFT",             "trimmer-mbtn-left",    on_mouse_left, { complex = true })
-    bind_forced("MOUSE_MOVE",            "trimmer-mouse-move",   on_mouse_move)
+    bind_forced("MBTN_LEFT",             "trimmer-mbtn-left",     on_mouse_left, { complex = true })
+    bind_forced("MBTN_LEFT_DBL",         "trimmer-mbtn-left-dbl", function() end)
+    bind_forced("MOUSE_MOVE",            "trimmer-mouse-move",    on_mouse_move)
     bind_forced("WHEEL_UP",              "trimmer-wheel-up",     guard_help(function() on_wheel_scrub(opts.wheel_seek_step) end))
     bind_forced("WHEEL_DOWN",            "trimmer-wheel-down",   guard_help(function() on_wheel_scrub(-opts.wheel_seek_step) end))
     bind_forced("Shift+WHEEL_UP",        "trimmer-wheel-fstep",  guard_help(function() mp.command("frame-step") end))
@@ -2584,6 +3548,9 @@ local function enable_forced_bindings()
     bind_forced(opts.set_start_key,      "trimmer-set-start",    guard_help(function() set_active_boundary("start") end))
     bind_forced(opts.set_end_key,        "trimmer-set-end",      guard_help(function() set_active_boundary("end") end))
     bind_forced(opts.delete_key,         "trimmer-delete",       guard_help(toggle_exclude_active))
+    bind_forced(opts.join_key,           "trimmer-join-video",   guard_help(pick_and_add_video))
+    bind_forced(opts.move_left_key,      "trimmer-move-left",    guard_help(function() shift_active_section(-1) end))
+    bind_forced(opts.move_right_key,     "trimmer-move-right",   guard_help(function() shift_active_section(1) end))
     bind_forced(opts.play_pause_key,     "trimmer-play-pause",   guard_help(function() mp.command("cycle pause") end))
     bind_forced(opts.step_back_key,      "trimmer-step-back",    guard_help(function() mp.command("frame-back-step") end), { repeatable = true })
     bind_forced(opts.step_fwd_key,       "trimmer-step-fwd",     guard_help(function() mp.command("frame-step") end), { repeatable = true })
@@ -2722,7 +3689,40 @@ local function handle_file_loaded()
     local resolved = resolve_media_path()
     if not resolved or resolved == "" then return end
 
+    if state.internal_switch then
+        state.internal_switch  = false
+        state.filepath         = resolved
+        state.initialized_path = resolved
+        state.duration         = mp.get_property_number("duration", 0) or state.duration
+        local cur_src = state.sources[state.current_src_idx or 1]
+        if cur_src then
+            if state.duration > 0 then cur_src.duration = state.duration end
+            state.keyframes = cur_src.keyframes or {}
+            state.kf_probing = cur_src.kf_probing or false
+        end
+        refresh_audio_tracks()
+        if state.pending_switch_pos ~= nil then
+            local target = clamp(state.pending_switch_pos, 0, math.max(0, state.duration - 0.001))
+            state.pending_switch_pos = nil
+            state.time_pos = target
+            mp.commandv("seek", string.format("%.6f", target), "absolute+exact")
+        end
+        if state.pending_switch_paused ~= nil then
+            mp.set_property_bool("pause", state.pending_switch_paused)
+            state.pending_switch_paused = nil
+        end
+        if state.active then
+            sync_ab_loop()
+            sync_preview_speed(state.time_pos)
+            render_ui()
+        end
+        return
+    end
+
     abort_keyframe_probe()
+
+    local _, base, ext = split_path(resolved)
+    local fname = ext ~= "" and (base .. "." .. ext) or base
 
     state.filepath         = resolved
     state.initialized_path = resolved
@@ -2731,6 +3731,7 @@ local function handle_file_loaded()
     state.paused           = mp.get_property_bool("pause", false)
     state.mute_audio       = mp.get_property_bool("mute", false)
     state.loop_active      = false
+    state.current_src_idx  = 1
     stop_drag_poll()
     state.dragging         = nil
     state.pending_seek_t   = nil
@@ -2742,9 +3743,30 @@ local function handle_file_loaded()
     state.last_skip_time   = 0
     state.last_export_path = nil
 
+    state.sources = {
+        {
+            id              = 1,
+            path            = resolved,
+            filename        = fname,
+            duration        = state.duration,
+            width           = mp.get_property_number("width", 1920) or 1920,
+            height          = mp.get_property_number("height", 1080) or 1080,
+            fps             = mp.get_property_number("container-fps", 30) or 30,
+            has_video       = true,
+            has_audio       = true,
+            video_ff_index  = nil,
+            video_rel_index = 0,
+            audio_tracks    = {},
+            keyframes       = {},
+            kf_probing      = false,
+            kf_cmd          = nil,
+            meta_cmd        = nil,
+        }
+    }
+
     refresh_audio_tracks()
     init_sections()
-    probe_keyframes(state.filepath)
+    probe_keyframes(state.filepath, 1)
 
     if state.active then
         sync_preview_speed(0)
@@ -2770,10 +3792,18 @@ mp.register_event("shutdown", function()
         state.seek_flush_timer = nil
     end
     abort_keyframe_probe()
+    if state.picker_cmd then
+        mp.abort_async_command(state.picker_cmd)
+    end
     if state.export_cmd then
         mp.abort_async_command(state.export_cmd)
     end
 end)
+
+-- Optionally suppress mpv's built-in left mouse double-click fullscreen (press 'f' instead)
+if opts.disable_dblclick_fullscreen then
+    mp.add_key_binding("MBTN_LEFT_DBL", "trimmer-no-dblclick-fullscreen", function() end)
+end
 
 -- Register single entry toggle keybind
 mp.add_key_binding(opts.toggle_key, "trimmer-toggle", toggle_editor)

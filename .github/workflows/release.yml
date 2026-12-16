@@ -1,0 +1,107 @@
+name: Release mpv Trimmer Portable Bundle
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble portable_config & standalone release assets
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          STAGE="release-stage"
+          OUT="release-artifacts"
+          rm -rf "$STAGE" "$OUT"
+          mkdir -p "$STAGE/portable_config/scripts" "$STAGE/portable_config/script-opts" "$OUT"
+
+          # Core portable_config bundle layout
+          cp trimmer.lua "$STAGE/portable_config/scripts/trimmer.lua"
+          cp portable_config/script-opts/trimmer.conf "$STAGE/portable_config/script-opts/trimmer.conf"
+          cp portable_config/mpv.conf "$STAGE/portable_config/mpv.conf"
+          cp portable_config/input.conf "$STAGE/portable_config/input.conf"
+          cp portable_config/register-portable-mpv.bat "$STAGE/register-portable-mpv.bat"
+          cp CHANGELOG.md "$STAGE/CHANGELOG.md"
+
+          cat > "$STAGE/INSTALL.txt" << 'EOF'
+          mpv Trimmer Portable Bundle
+          ===========================
+          1. Copy the `portable_config` folder directly next to `mpv.exe`, `ffmpeg.exe`, `ffprobe.exe`, and `ffplay.exe`.
+          2. (Optional Windows) Copy `register-portable-mpv.bat` next to `mpv.exe` and run it to open double-clicked videos in portable mpv.
+          3. Launch any video in mpv and press `t` to toggle the trimmer UI (`h` or `?` for help, `c` to switch themes).
+          EOF
+
+          # Create full portable archive
+          (cd "$STAGE" && zip -r "../$OUT/mpv-trimmer-portable-${TAG}.zip" .)
+
+          # Copy standalone config & script assets for direct single-file downloads on GitHub Releases
+          cp trimmer.lua "$OUT/trimmer.lua"
+          cp portable_config/script-opts/trimmer.conf "$OUT/trimmer.conf"
+          cp portable_config/mpv.conf "$OUT/mpv.conf"
+          cp portable_config/input.conf "$OUT/input.conf"
+          cp portable_config/register-portable-mpv.bat "$OUT/register-portable-mpv.bat"
+
+          # Generate SHA-256 checksums
+          (cd "$OUT" && sha256sum * > SHA256SUMS.txt)
+          cat "$OUT/SHA256SUMS.txt"
+
+      - name: Generate release notes
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          cat > release-notes.md << EOF
+          ## mpv Trimmer ${TAG}
+
+          Visual multi-segment video editor & trimmer for \`mpv\` with zero external GUI dependencies.
+
+          ### Included Release Assets
+          - **\`mpv-trimmer-portable-${TAG}.zip\`** — Ready-to-extract \`portable_config/\` bundle containing \`scripts/trimmer.lua\`, \`script-opts/trimmer.conf\`, \`mpv.conf\`, \`input.conf\`, and \`register-portable-mpv.bat\`.
+          - **\`trimmer.lua\`** — Standalone Lua script (\`portable_config/scripts/trimmer.lua\` or \`~/.config/mpv/scripts/trimmer.lua\`).
+          - **\`trimmer.conf\`** — Script options configuration (\`portable_config/script-opts/trimmer.conf\`).
+          - **\`mpv.conf\`** — Portable \`mpv\` configuration with frame-accurate seeking & \`keep-open=yes\`.
+          - **\`input.conf\`** — Disables mouse double-click fullscreen toggle (\`MBTN_LEFT_DBL ignore\`).
+          - **\`SHA256SUMS.txt\`** — Verification checksums for all release assets.
+
+          ### Quick Portable Install
+          Extract \`mpv-trimmer-portable-${TAG}.zip\` right next to \`mpv.exe\`, \`ffmpeg.exe\`, \`ffprobe.exe\`, and \`ffplay.exe\`, then press \`t\` on any video (\`h\` for Help, \`c\` to cycle 6 themes).
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "mpv Trimmer ${{ steps.meta.outputs.tag }}"
+          body_path: release-notes.md
+          draft: false
+          prerelease: false
+          files: |
+            release-artifacts/mpv-trimmer-portable-${{ steps.meta.outputs.tag }}.zip
+            release-artifacts/trimmer.lua
+            release-artifacts/trimmer.conf
+            release-artifacts/mpv.conf
+            release-artifacts/input.conf
+            release-artifacts/register-portable-mpv.bat
+            release-artifacts/SHA256SUMS.txt
