@@ -1,6 +1,16 @@
-import React, { useState } from 'react';
-import { Check, Copy, Download } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Copy, Download, ExternalLink, RefreshCw } from 'lucide-react';
 import { TrimmerConfig } from '../lib/trimmerEngine';
+import {
+  detectClientPlatform,
+  DownloadEntry,
+  fetchLatestGitHubRelease,
+  GitHubRepoId,
+  PLATFORM_DOWNLOADS,
+  PlatformId,
+  ResolvedReleaseInfo,
+  resolveEntryDownloadUrl,
+} from '../lib/downloads';
 
 interface InstallGuideProps {
   config: TrimmerConfig;
@@ -43,8 +53,150 @@ for %%E in (.mp4 .mkv .webm .mov .avi .m4v .ts .flv .wmv) do (
 echo Done! Right-click any video -> Open with -> Choose another app -> mpv (Always).
 pause`;
 
+const PLATFORM_ORDER: PlatformId[] = ['windows', 'macos', 'linux'];
+const RELEASE_STALE_MS = 60_000;
+
+interface DownloadEntryListProps {
+  title: string;
+  subtitle: string;
+  entries: DownloadEntry[];
+  releases: Partial<Record<GitHubRepoId, ResolvedReleaseInfo>>;
+  resolvingId: string | null;
+  onLiveClick: (e: React.MouseEvent<HTMLAnchorElement>, entry: DownloadEntry) => void;
+}
+
+function DownloadEntryList({
+  title,
+  subtitle,
+  entries,
+  releases,
+  resolvingId,
+  onLiveClick,
+}: DownloadEntryListProps) {
+  return (
+    <div className="rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 space-y-3">
+      <div>
+        <h3 className="text-sm font-semibold text-[var(--studio-text-strong)]">{title}</h3>
+        <p className="mt-0.5 text-xs text-[var(--studio-muted)]">{subtitle}</p>
+      </div>
+      <div className="space-y-2.5">
+        {entries.map((entry) => {
+          const { href, tag, isDirectAsset } = resolveEntryDownloadUrl(entry, releases);
+          const isResolving = resolvingId === entry.id;
+          return (
+            <div
+              key={entry.id}
+              className="flex flex-col gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] p-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-semibold text-[var(--studio-text-strong)]">
+                    {entry.label}
+                  </span>
+                  <span className="rounded bg-[var(--studio-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--studio-subtle)]">
+                    {entry.arch}
+                  </span>
+                  <span className="rounded bg-[var(--studio-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--studio-muted)]">
+                    {entry.format}
+                  </span>
+                  {tag && (
+                    <span className="rounded border border-[var(--studio-accent)]/40 bg-[var(--studio-accent)]/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--studio-accent)]">
+                      {tag}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] leading-snug text-[var(--studio-muted)]">
+                  {entry.note}
+                </p>
+              </div>
+
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => onLiveClick(e, entry)}
+                className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  entry.recommended
+                    ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)]'
+                    : 'border border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-text)] hover:border-[var(--studio-muted)]'
+                }`}
+              >
+                {isDirectAsset ? (
+                  <Download className="h-3.5 w-3.5" />
+                ) : (
+                  <ExternalLink className="h-3.5 w-3.5" />
+                )}
+                {isResolving ? 'Resolving...' : 'Download Latest'}
+              </a>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function InstallGuide({ config }: InstallGuideProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [platform, setPlatform] = useState<PlatformId>(() => detectClientPlatform());
+  const [releases, setReleases] = useState<Partial<Record<GitHubRepoId, ResolvedReleaseInfo>>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const lastFetchedRef = useRef<Partial<Record<GitHubRepoId, number>>>({});
+
+  const refreshReleases = useCallback(async () => {
+    setRefreshing(true);
+    const [official, shinchiro] = await Promise.all([
+      fetchLatestGitHubRelease('mpv-official'),
+      fetchLatestGitHubRelease('mpv-shinchiro'),
+    ]);
+    const now = Date.now();
+    setReleases((prev) => {
+      const next = { ...prev };
+      if (official) {
+        next['mpv-official'] = official;
+        lastFetchedRef.current['mpv-official'] = now;
+      }
+      if (shinchiro) {
+        next['mpv-shinchiro'] = shinchiro;
+        lastFetchedRef.current['mpv-shinchiro'] = now;
+      }
+      return next;
+    });
+    setRefreshing(false);
+  }, []);
+
+  useEffect(() => {
+    void refreshReleases();
+  }, [refreshReleases]);
+
+  const handleLiveDownloadClick = async (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    entry: DownloadEntry
+  ) => {
+    if (!entry.githubAsset || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    const repo = entry.githubAsset.repo;
+    const lastFetched = lastFetchedRef.current[repo] ?? 0;
+    const isFresh = Boolean(releases[repo]) && Date.now() - lastFetched < RELEASE_STALE_MS;
+    if (isFresh) return;
+
+    e.preventDefault();
+    setResolvingId(entry.id);
+    const latest = await fetchLatestGitHubRelease(repo);
+    setResolvingId(null);
+
+    let targetUrl = entry.githubAsset.fallbackUrl;
+    if (latest) {
+      lastFetchedRef.current[repo] = Date.now();
+      setReleases((prev) => ({ ...prev, [repo]: latest }));
+      targetUrl = resolveEntryDownloadUrl(entry, { [repo]: latest }).href;
+    }
+    window.location.assign(targetUrl);
+  };
+
+  const activeDownloads = PLATFORM_DOWNLOADS[platform];
 
   const copyText = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
@@ -88,6 +240,116 @@ export function InstallGuide({ config }: InstallGuideProps) {
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Full-width Platform Downloads Card */}
+      <section className="lg:col-span-12 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
+              00. Download Latest mpv &amp; FFmpeg (Always Up-to-Date)
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+              Every link resolves dynamically to the newest upstream build or rolling server redirect whenever clicked.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Operating System"
+              className="inline-flex rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-0.5"
+            >
+              {PLATFORM_ORDER.map((id) => {
+                const active = platform === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPlatform(id)}
+                    className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] font-semibold'
+                        : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                    }`}
+                  >
+                    {PLATFORM_DOWNLOADS[id].label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void refreshReleases()}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] disabled:opacity-60 whitespace-nowrap"
+              title="Re-fetch latest release tags from GitHub"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <DownloadEntryList
+            title={`mpv Player (${activeDownloads.label})`}
+            subtitle="Live-resolved from official mpv-player/mpv & rolling maintainer mirrors"
+            entries={activeDownloads.mpv}
+            releases={releases}
+            resolvingId={resolvingId}
+            onLiveClick={handleLiveDownloadClick}
+          />
+          <DownloadEntryList
+            title={`FFmpeg Suite (${activeDownloads.label})`}
+            subtitle="ffmpeg, ffprobe (keyframe snap), and ffplay (clip preview) via rolling latest URLs"
+            entries={activeDownloads.ffmpeg}
+            releases={releases}
+            resolvingId={resolvingId}
+            onLiveClick={handleLiveDownloadClick}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {activeDownloads.packageManagers.map((pm) => {
+            const copyKey = `pm-${platform}-${pm.label}`;
+            return (
+              <div
+                key={copyKey}
+                className="flex items-center justify-between gap-3 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--studio-muted)]">
+                    {pm.label}
+                  </div>
+                  <code className="block truncate font-mono text-xs text-[var(--studio-text)]">
+                    {pm.command}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyText(copyKey, pm.command)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)]"
+                >
+                  {copiedId === copyKey ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                      Copy
+                    </>
+                  )}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <div className="lg:col-span-6 space-y-6">
         <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
           <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
