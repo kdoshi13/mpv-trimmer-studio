@@ -12,16 +12,14 @@ import { MpvSimulator } from './components/MpvSimulator';
 import { SourceInspector } from './components/SourceInspector';
 import { OptionsConfigurator } from './components/OptionsConfigurator';
 import { InstallGuide } from './components/InstallGuide';
-import { ReleaseManager } from './components/ReleaseManager';
 
-type TabId = 'simulator' | 'source' | 'config' | 'install' | 'releases';
+type TabId = 'simulator' | 'source' | 'config' | 'install';
 
 const NAV_TABS: Array<{ id: TabId; label: string }> = [
   { id: 'simulator', label: 'Interactive Simulator' },
   { id: 'source', label: 'trimmer.lua Source' },
   { id: 'config', label: 'Options Config' },
   { id: 'install', label: 'Install Guide' },
-  { id: 'releases', label: 'GitHub Releases' },
 ];
 
 const THEME_STORAGE_KEY = 'mpv-trimmer-theme';
@@ -189,9 +187,6 @@ export default function App() {
           />
         )}
         {activeTab === 'install' && <InstallGuide config={config} />}
-        {activeTab === 'releases' && (
-          <ReleaseManager config={config} customizedLua={customizedLua} />
-        )}
       </main>
     </div>
   );
