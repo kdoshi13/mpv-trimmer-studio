@@ -26,7 +26,7 @@ interface MpvSimulatorProps {
 
 const DEFAULT_DURATION = 60.0;
 const FRAME_STEP = 1 / 30;
-const MIN_SEC_DUR = 0.05;
+const MIN_SEC_DUR = 0.001;
 
 const DEMO_AUDIO_TRACKS: AudioTrack[] = [
   { id: 1, ffIndex: 0, lang: 'eng', title: 'Main Stereo' },
@@ -131,6 +131,8 @@ interface FlexButtonItem {
   id: string;
   label: string;
   weight?: number;
+  span?: number;
+  fillRow?: boolean;
   active?: boolean;
   disabled?: boolean;
   variant?: 'default' | 'primary' | 'danger' | 'dangerSoft' | 'success';
@@ -189,12 +191,13 @@ const SIM_TIER_SPECS = {
     hRuler: 22,
     hTl: 56,
     btnH: 26,
-    gap: 6,
+    btnRows: 2,
+    gap: 4,
     gapTlActions: 6,
-    cols: 7,
+    cols: 13,
     fontSz: 17,
     padTop: 2,
-    padBottom: 12,
+    padBottom: 10,
     marginX: 30,
     marginY: 16,
     ticks: 12,
@@ -204,9 +207,10 @@ const SIM_TIER_SPECS = {
     hRuler: 18,
     hTl: 44,
     btnH: 22,
-    gap: 5,
+    btnRows: 2,
+    gap: 4,
     gapTlActions: 4,
-    cols: 6,
+    cols: 13,
     fontSz: 15,
     padTop: 2,
     padBottom: 7,
@@ -219,9 +223,10 @@ const SIM_TIER_SPECS = {
     hRuler: 14,
     hTl: 36,
     btnH: 18,
-    gap: 4,
+    btnRows: 2,
+    gap: 3,
     gapTlActions: 2,
-    cols: 4,
+    cols: 13,
     fontSz: 13,
     padTop: 2,
     padBottom: 6,
@@ -251,7 +256,7 @@ function computeResponsiveLayout(
 
   const calcH = (t: 'full' | 'compact' | 'mini') => {
     const s = SIM_TIER_SPECS[t];
-    const hActions = 2 * s.btnH + 3 * s.gap;
+    const hActions = s.btnRows * s.btnH + (s.btnRows + 1) * s.gap;
     return {
       s,
       hActions,
@@ -282,7 +287,7 @@ function computeResponsiveLayout(
   const cols = s.cols;
   const trackX = panelX + gap;
   const trackW = Math.max(120, panelW - gap * 2);
-  const btnW = Math.max(24, Math.floor((panelW - (cols + 1) * gap) / cols));
+  const btnW = Math.max(14, Math.floor((panelW - (cols + 1) * gap) / cols));
 
   const rowInfoY = panelY + s.padTop;
   const rulerY = rowInfoY + s.hHeader;
@@ -290,7 +295,7 @@ function computeResponsiveLayout(
   const actionsY = timelineY + s.hTl + s.gapTlActions;
   const ctrlY = actionsY + gap;
   const statusY = actionsY + hActions;
-  const rightColW = tier === 'full' ? 336 : Math.min(320, Math.floor(trackW * 0.44));
+  const rightColW = tier === 'full' ? 368 : Math.min(320, Math.floor(trackW * 0.44));
 
   return {
     canvasW: cw,
@@ -319,7 +324,7 @@ function computeResponsiveLayout(
     btnW,
     rowGap: gap,
     btnGap: gap,
-    btnRows: 2,
+    btnRows: s.btnRows,
     cols,
     fontSz: s.fontSz,
     hasStatus,
@@ -413,7 +418,6 @@ export function MpvSimulator({
   const [liveMpvSpeed, setLiveMpvSpeed] = useState(1.0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTab, setHelpTab] = useState<1 | 2>(1);
-  const [actionPage, setActionPage] = useState<number>(1);
   const [speedEditing, setSpeedEditing] = useState(false);
   const [speedDraft, setSpeedDraft] = useState('1.0');
 
@@ -589,10 +593,13 @@ export function MpvSimulator({
 
       const actSec = sections[safeActiveIdx];
       const actSameSrc = actSec && (actSec.srcIdx ?? 1) === activeSrcIdx;
+      const actDur = actSec ? Math.max(MIN_SEC_DUR, actSec.endTime - actSec.startTime) : 0;
+      const startTol = Math.min(0.03, Math.max(0.0005, actDur * 0.25));
+      const endTol = Math.min(0.02, Math.max(0.0005, actDur * 0.25));
       const hit =
         actSameSrc &&
-        timePos >= actSec.startTime - 0.03 &&
-        timePos <= actSec.endTime + 0.03
+        timePos >= actSec.startTime - startTol &&
+        timePos <= actSec.endTime + startTol
           ? { idx: safeActiveIdx, sec: actSec }
           : findSectionAt(timePos, activeSrcIdx);
 
@@ -620,12 +627,12 @@ export function MpvSimulator({
         if (editorActive && loopActive && actSec) {
           if ((actSec.srcIdx ?? 1) !== activeSrcIdx) {
             seekTo(actSec.startTime, actSec.srcIdx ?? 1);
-          } else if (curNext >= actSec.endTime || curNext < actSec.startTime - 0.05) {
+          } else if (curNext >= actSec.endTime || curNext < actSec.startTime - startTol) {
             seekTo(actSec.startTime, activeSrcIdx);
           } else {
             setTimePos(curNext);
           }
-        } else if (editorActive && actSec && (actSec.srcIdx ?? 1) === activeSrcIdx && curNext >= actSec.endTime - 0.02) {
+        } else if (editorActive && actSec && (actSec.srcIdx ?? 1) === activeSrcIdx && curNext >= actSec.endTime - endTol) {
           // Advance sequentially in arranged order
           let nextKeptIdx = -1;
           for (let i = safeActiveIdx + 1; i < sections.length; i++) {
@@ -1039,11 +1046,11 @@ export function MpvSimulator({
         const samePrev =
           prevSec &&
           (prevSec.srcIdx ?? 1) === srcIdx &&
-          Math.abs(prevSec.endTime - sec.startTime) < 0.02;
+          Math.abs(prevSec.endTime - sec.startTime) < 0.0005;
         const sameNext =
           nextSec &&
           (nextSec.srcIdx ?? 1) === srcIdx &&
-          Math.abs(nextSec.startTime - sec.endTime) < 0.02;
+          Math.abs(nextSec.startTime - sec.endTime) < 0.0005;
 
         if (sec.excluded && sameNext && !nextSec.excluded) {
           const val = clamp(t, sec.startTime, nextSec.endTime - MIN_SEC_DUR);
@@ -1094,11 +1101,11 @@ export function MpvSimulator({
         const samePrev =
           prevSec &&
           (prevSec.srcIdx ?? 1) === srcIdx &&
-          Math.abs(prevSec.endTime - sec.startTime) < 0.02;
+          Math.abs(prevSec.endTime - sec.startTime) < 0.0005;
         const sameNext =
           nextSec &&
           (nextSec.srcIdx ?? 1) === srcIdx &&
-          Math.abs(nextSec.startTime - sec.endTime) < 0.02;
+          Math.abs(nextSec.startTime - sec.endTime) < 0.0005;
 
         if (sec.excluded && samePrev && !prevSec.excluded) {
           const val = clamp(t, prevSec.startTime + MIN_SEC_DUR, sec.endTime);
@@ -1337,11 +1344,13 @@ export function MpvSimulator({
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setPaused(true);
-        seekTo(timePos - FRAME_STEP);
+        const step = e.ctrlKey ? 0.01 : e.shiftKey ? 0.001 : FRAME_STEP;
+        seekTo(Math.round((timePos - step) * 1000) / 1000);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         setPaused(true);
-        seekTo(timePos + FRAME_STEP);
+        const step = e.ctrlKey ? 0.01 : e.shiftKey ? 0.001 : FRAME_STEP;
+        seekTo(Math.round((timePos + step) * 1000) / 1000);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         const prevIdx = clamp(safeActiveIdx - 1, 0, sections.length - 1);
@@ -1710,7 +1719,7 @@ export function MpvSimulator({
           const linkedIdx =
             prev &&
             (prev.srcIdx ?? 1) === (s.srcIdx ?? 1) &&
-            Math.abs(prev.endTime - s.startTime) < 0.02
+            Math.abs(prev.endTime - s.startTime) < 0.0005
               ? i - 1
               : null;
           setActiveIdx(i);
@@ -1733,7 +1742,7 @@ export function MpvSimulator({
           const linkedIdx =
             nxt &&
             (nxt.srcIdx ?? 1) === (s.srcIdx ?? 1) &&
-            Math.abs(nxt.startTime - s.endTime) < 0.02
+            Math.abs(nxt.startTime - s.endTime) < 0.0005
               ? i + 1
               : null;
           setActiveIdx(i);
@@ -1783,8 +1792,8 @@ export function MpvSimulator({
     if (osd.y < L.panelY) return;
     e.preventDefault();
     const dir = e.deltaY < 0 ? 1 : -1;
-    const step = e.shiftKey ? FRAME_STEP : 1.0;
-    seekTo(timePos + dir * step);
+    const step = e.ctrlKey ? 0.001 : e.shiftKey ? FRAME_STEP : 1.0;
+    seekTo(Math.round((timePos + dir * step) * 1000) / 1000);
   };
 
   const handleLoadLocalVideo = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1935,6 +1944,7 @@ export function MpvSimulator({
           id: 'cancel_export',
           label: L.tier === 'mini' ? 'Cancel' : 'Cancel Export',
           variant: 'primary',
+          fillRow: true,
           onClick: cancelExport,
         }
       : {
@@ -1942,6 +1952,7 @@ export function MpvSimulator({
           label: exportPlan.keptCount === 0 ? 'No Cuts' : labelReady,
           variant: 'primary',
           disabled: exportPlan.keptCount === 0,
+          fillRow: true,
           onClick: runSimulatedExport,
         };
 
@@ -1955,97 +1966,87 @@ export function MpvSimulator({
         : exportPlan.mode === 'Lossless Copy'
         ? 'Copy'
         : 'Filtergraph';
-    const exportBtn = makeExportBtn(`Export · ${exportModeName}`);
+    const exportBtn = makeExportBtn(
+      L.tier === 'mini'
+        ? 'Export'
+        : L.tier === 'compact'
+        ? `Export · ${exportModeShort}`
+        : `Export · ${exportModeName}`
+    );
 
     const allActions: FlexButtonItem[] = [
+      // Row 1: Navigation, Ordering, Marking & Splitting (13)
       { id: 'play', label: paused ? 'Play' : 'Pause', onClick: () => setPaused((p) => !p) },
       { id: 'step_back', label: '-1f', onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
       { id: 'step_fwd', label: '+1f', onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
-      { id: 'split', label: `Split (${config.splitKey})`, onClick: splitAtPlayhead },
-      { id: 'set_in', label: `In ${config.setStartKey}`, onClick: () => setActiveBoundary('start') },
-      { id: 'set_out', label: `Out ${config.setEndKey}`, onClick: () => setActiveBoundary('end') },
-      { id: 'exclude', label: isExcluded ? 'Restore' : 'Cut/Drop', active: isExcluded, onClick: toggleExcludeActive },
+      { id: 'prev_sec', label: L.tier === 'mini' ? '<Sec' : '< Sec', disabled: safeActiveIdx <= 0, onClick: () => { const i = clamp(safeActiveIdx - 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
+      { id: 'next_sec', label: L.tier === 'mini' ? 'Sec>' : 'Sec >', disabled: safeActiveIdx >= sections.length - 1, onClick: () => { const i = clamp(safeActiveIdx + 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
+      { id: 'move_left', label: L.tier === 'mini' ? '<Mv' : '< Mv', disabled: sections.length <= 1 || safeActiveIdx <= 0, onClick: () => shiftActiveSection(-1) },
+      { id: 'move_right', label: L.tier === 'mini' ? 'Mv>' : 'Mv >', disabled: sections.length <= 1 || safeActiveIdx >= sections.length - 1, onClick: () => shiftActiveSection(1) },
+      { id: 'set_in', label: L.tier === 'mini' ? `In${config.setStartKey}` : `In ${config.setStartKey}`, onClick: () => setActiveBoundary('start') },
+      { id: 'set_out', label: L.tier === 'mini' ? `Out${config.setEndKey}` : `Out ${config.setEndKey}`, onClick: () => setActiveBoundary('end') },
+      { id: 'split', label: L.tier === 'full' ? `Split (${config.splitKey})` : 'Split', onClick: splitAtPlayhead },
+      { id: 'exclude', label: L.tier === 'full' ? (isExcluded ? 'Restore' : 'Cut/Drop') : (isExcluded ? 'Keep' : 'Cut'), active: isExcluded, onClick: toggleExcludeActive },
+      { id: 'join_vid', label: L.tier === 'full' ? `+Vid (${config.joinKey})` : '+Vid', active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
+      { id: 'snap', label: L.tier === 'mini' ? 'KF' : 'KF Snap', active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
+      // Row 2: Speed, Audio, Modes, Utilities & Export (12)
+      { id: 'skip_cuts', label: L.tier === 'full' ? 'Skip Cuts' : L.tier === 'compact' ? 'SkipCut' : 'Skip', active: skipExcluded, onClick: () => setSkipExcluded((v) => !v) },
       {
         id: 'speed_input',
-        label: `Speed: ${spdStr} (${config.speedKey})`,
+        label: L.tier === 'mini' ? spdStr : L.tier === 'compact' ? `Spd ${spdStr}` : `Speed: ${spdStr}`,
         active: speedEditing,
         disabled: !activeSection,
         onClick: openSpeedInput,
       },
-      { id: 'join_vid', label: `+Vid (${config.joinKey})`, active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
+      { id: 'audio_cycle', label: L.tier === 'mini' ? `#${selectedAudioObj.id}` : L.tier === 'compact' ? `Aud #${selectedAudioObj.id}` : `Audio: #${selectedAudioObj.id}`, onClick: cycleAudioTrack },
+      { id: 'mute', label: muteAudio ? 'Muted' : 'Mute', active: muteAudio, onClick: () => setMuteAudio((v) => !v) },
       { id: 'loop', label: 'Loop', active: loopActive, onClick: () => setLoopActive((v) => !v) },
-      { id: 'snap', label: 'KF Snap', active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
-      { id: 'mute', label: 'Mute', active: muteAudio, onClick: () => setMuteAudio((v) => !v) },
-      exportBtn,
-      { id: 'prev_sec', label: '< Sec', disabled: safeActiveIdx <= 0, onClick: () => { const i = clamp(safeActiveIdx - 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
-      { id: 'next_sec', label: 'Sec >', disabled: safeActiveIdx >= sections.length - 1, onClick: () => { const i = clamp(safeActiveIdx + 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
-      { id: 'move_left', label: '< Mv', disabled: sections.length <= 1 || safeActiveIdx <= 0, onClick: () => shiftActiveSection(-1) },
-      { id: 'move_right', label: 'Mv >', disabled: sections.length <= 1 || safeActiveIdx >= sections.length - 1, onClick: () => shiftActiveSection(1) },
-      { id: 'skip_cuts', label: 'Skip Cuts', active: skipExcluded, onClick: () => setSkipExcluded((v) => !v) },
-      { id: 'reset', label: 'Reset', onClick: () => resetSections(primarySource.duration) },
-      { id: 'audio_cycle', label: `Audio: #${selectedAudioObj.id} (${selectedAudioObj.lang})`, onClick: cycleAudioTrack },
-      { id: 'preview_out', label: `ffplay (${config.previewExportKey})`, disabled: !lastExportPath, onClick: previewLastExport },
-      { id: 'theme', label: `Theme (${config.themeKey})`, onClick: onCycleTheme },
-      { id: 'help', label: `Help (${config.helpKey})`, active: helpOpen, onClick: () => setHelpOpen((v) => !v) },
-      { id: 'close', label: `Close (${config.toggleKey})`, onClick: () => { setHelpOpen(false); setEditorActive(false); } },
       {
         id: 'avoid_overlap',
-        label: `No Overlap (${config.avoidOverlapKey})`,
+        label: L.tier === 'full' ? 'No Overlap' : L.tier === 'compact' ? 'NoOvlp' : 'Ovlp',
         active: avoidOverlap,
         onClick: () => setAvoidOverlap((v) => !v),
       },
+      { id: 'preview_out', label: L.tier === 'full' ? `ffplay (${config.previewExportKey})` : 'ffplay', disabled: !lastExportPath, onClick: previewLastExport },
+      { id: 'reset', label: L.tier === 'mini' ? 'Rst' : 'Reset', onClick: () => resetSections(primarySource.duration) },
+      { id: 'theme', label: L.tier === 'full' ? `Theme (${config.themeKey})` : L.tier === 'compact' ? 'Theme' : 'Thm', onClick: onCycleTheme },
+      { id: 'help', label: L.tier === 'full' ? `Help (${config.helpKey})` : L.tier === 'compact' ? 'Help' : '?', active: helpOpen, onClick: () => setHelpOpen((v) => !v) },
+      { id: 'close', label: 'Close', onClick: () => { setHelpOpen(false); setEditorActive(false); } },
+      exportBtn,
     ];
 
-    const slotsPerPage = L.cols * 2;
-    const p1Limit = slotsPerPage - 1;
-    const page1Items = allActions.slice(0, p1Limit);
-    if (!page1Items.some((b) => b.id === 'export' || b.id === 'cancel_export') && slotsPerPage >= 4) {
-      page1Items[page1Items.length - 1] = exportBtn;
-    }
-    const p1Ids = new Set(page1Items.map((b) => b.id));
-    const remaining = allActions.filter((b) => !p1Ids.has(b.id));
-    const perSub = Math.max(1, slotsPerPage - 1);
-    const totalPages = 1 + Math.ceil(remaining.length / perSub);
-    const curPage = clamp(actionPage, 1, totalPages);
-
-    let visible: FlexButtonItem[] = [];
-    if (curPage === 1) {
-      visible = [...page1Items];
-      if (totalPages > 1) {
-        visible.push({
-          id: 'more_actions',
-          label: `More 1/${totalPages}`,
-          onClick: () => setActionPage(2),
-        });
-      }
-    } else {
-      const pIdx = curPage - 2;
-      visible = remaining.slice(pIdx * perSub, pIdx * perSub + perSub);
-      visible.push({
-        id: 'more_actions',
-        label: curPage < totalPages ? `More ${curPage}/${totalPages}` : `Back ${curPage}/${totalPages}`,
-        onClick: () => setActionPage((curPage % totalPages) + 1),
+    const rows: Array<{ y: number; items: Array<FlexButtonItem & { x: number; w: number }> }> = [];
+    let curItems: Array<FlexButtonItem & { x: number; w: number }> = [];
+    let curCol = 0;
+    const flushRow = () => {
+      if (curItems.length === 0) return;
+      rows.push({
+        y: L.ctrlY + rows.length * (L.btnH + L.btnGap),
+        items: curItems,
       });
+      curItems = [];
+      curCol = 0;
+    };
+
+    for (const it of allActions) {
+      let span = it.fillRow ? Math.max(1, L.cols - curCol) : Math.max(1, it.span ?? 1);
+      if (curCol + span > L.cols && curItems.length > 0) {
+        flushRow();
+        span = it.fillRow ? L.cols : Math.min(L.cols, span);
+      }
+      const clampedSpan = Math.min(L.cols - curCol, span);
+      const x = L.trackX + curCol * (L.btnW + L.btnGap);
+      const w = clampedSpan * L.btnW + (clampedSpan - 1) * L.btnGap;
+      curItems.push({ ...it, x, w });
+      curCol += clampedSpan;
+      if (curCol >= L.cols) {
+        flushRow();
+      }
     }
-
-    const row1 = visible.slice(0, L.cols).map((it, col) => ({
-      ...it,
-      x: L.trackX + col * (L.btnW + L.btnGap),
-      w: L.btnW,
-    }));
-    const row2 = visible.slice(L.cols, slotsPerPage).map((it, col) => ({
-      ...it,
-      x: L.trackX + col * (L.btnW + L.btnGap),
-      w: L.btnW,
-    }));
-
-    return [
-      { y: L.ctrlY, items: row1 },
-      { y: L.ctrlY + L.btnH + L.btnGap, items: row2 },
-    ];
+    flushRow();
+    return rows;
   }, [
     L,
-    actionPage,
     activeSection,
     paused,
     timePos,
@@ -2071,6 +2072,7 @@ export function MpvSimulator({
     muteAudio,
     exportPlan.keptCount,
     exportPlan.mode,
+    exportModeShort,
     exportBadge?.status,
     cancelExport,
     runSimulatedExport,
@@ -2094,7 +2096,7 @@ export function MpvSimulator({
 
   const infoFs = Math.max(10, L.fontSz - 4);
   const headerRightFs = Math.max(9, L.fontSz - 5);
-  const btnFs = Math.max(8, L.fontSz - 4);
+  const btnFs = L.tier === 'full' ? 11 : L.tier === 'compact' ? 10 : 9;
   const infoY = L.rowInfoY + Math.floor((L.infoH - 1) / 2);
 
   const infoRightText = useMemo(() => {
@@ -2106,7 +2108,8 @@ export function MpvSimulator({
         ? 'Copy'
         : 'Filtergraph';
     const raw = `${srcTag}${totalKeyframesCount} KF · ${exportPlan.keptCount}/${sections.length} Kept · Out ${formatTime(
-      exportPlan.estimatedDuration
+      exportPlan.estimatedDuration,
+      true
     )} · ${modeLbl}`;
     return truncateEllipsisPx(raw, L.rightColW, headerRightFs);
   }, [L.rightColW, headerRightFs, totalKeyframesCount, exportPlan, sections.length, multiClips, sources.length]);
@@ -2120,13 +2123,16 @@ export function MpvSimulator({
     const raw =
       L.tier === 'full'
         ? `${clipTag}Section ${safeActiveIdx + 1}/${sections.length} · ${statusLbl} · ${formatTime(
-            activeSection.startTime
-          )}–${formatTime(activeSection.endTime)} · Orig ${formatTime(origDur)} · Adj ${formatTime(
-            adjDur
+            activeSection.startTime,
+            true
+          )}–${formatTime(activeSection.endTime, true)} · Orig ${formatTime(origDur, true)} · Adj ${formatTime(
+            adjDur,
+            true
           )} · ${formatSpeed(activeSection.speed)}`
         : `${clipTag}Section ${safeActiveIdx + 1}/${sections.length} · ${statusLbl} · ${formatTime(
-            activeSection.startTime
-          )}–${formatTime(activeSection.endTime)} · ${formatSpeed(activeSection.speed)}`;
+            activeSection.startTime,
+            true
+          )}–${formatTime(activeSection.endTime, true)} · ${formatSpeed(activeSection.speed)}`;
     const leftMaxW = Math.max(60, L.trackW - L.rightColW - 16);
     return truncateEllipsisPx(raw, leftMaxW, infoFs);
   }, [activeSection, L.tier, L.trackW, L.rightColW, safeActiveIdx, sections.length, multiClips, infoFs]);
@@ -2703,7 +2709,7 @@ export function MpvSimulator({
                           if (sw >= 70) {
                             const l1 = truncateEllipsisPx(`#${idx + 1} ${badge}`, sw - 6, blkFs);
                             const l2 = truncateEllipsisPx(
-                              formatTime((sec.endTime - sec.startTime) / sec.speed),
+                              formatTime((sec.endTime - sec.startTime) / sec.speed, true),
                               sw - 6,
                               blkFs
                             );
@@ -3030,7 +3036,7 @@ export function MpvSimulator({
                 </span>
                 Output duration:{' '}
                 <span className="font-mono tabular-nums text-[var(--studio-text-strong)]">
-                  {formatTime(exportPlan.estimatedDuration)}
+                  {formatTime(exportPlan.estimatedDuration, true)}
                 </span>
               </p>
             </div>
@@ -3131,7 +3137,7 @@ export function MpvSimulator({
                         </td>
                       )}
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        {formatTime(sec.startTime)}–{formatTime(sec.endTime)}
+                        {formatTime(sec.startTime, true)}–{formatTime(sec.endTime, true)}
                       </td>
                       <td
                         className={`px-2 py-2.5 text-right font-semibold ${
@@ -3334,8 +3340,8 @@ function OsdHelpModal({
   onClose,
 }: OsdHelpModalProps) {
   const padOuter = canvasW < 480 ? 8 : canvasW < 720 ? 12 : 18;
-  let mw = Math.min(860, Math.max(160, canvasW - padOuter * 2));
-  let mh = Math.min(476, Math.max(120, canvasH - padOuter * 2));
+  let mw = Math.min(900, Math.max(160, canvasW - padOuter * 2));
+  let mh = Math.min(498, Math.max(120, canvasH - padOuter * 2));
   mw = Math.min(mw, Math.max(120, canvasW - 8));
   mh = Math.min(mh, Math.max(100, canvasH - 8));
   const mx = Math.floor((canvasW - mw) / 2);
@@ -3362,40 +3368,52 @@ function OsdHelpModal({
 
   const shortcuts: Array<[string, string]> = [
     [`${config.toggleKey} / Esc`, 'Toggle editor / close help'],
-    [`${config.helpKey} / ? / F1`, 'Open or close this help page'],
-    [`${config.themeKey} / ${config.avoidOverlapKey}`, 'Cycle theme / Toggle no-overlap video'],
-    [config.joinKey, 'Add / combine another video clip'],
-    [`${config.moveLeftKey} / ->`, 'Move active section earlier / later'],
-    [config.splitKey, 'Split section at playhead'],
-    [`${config.setStartKey}  /  ${config.setEndKey}`, 'Set section In / Out to playhead'],
-    [config.deleteKey, 'Cut (drop) or restore section'],
-    [config.speedKey, 'Type numeric speed (0-9, ., Enter)'],
-    ['SPACE', 'Play / Pause across arranged clips'],
-    ['LEFT / RIGHT', 'Step backward / forward 1 frame'],
+    [`${config.helpKey} / ? / F1`, 'Open or close help (1/2/Tab tabs)'],
+    [`${config.themeKey} / ${config.avoidOverlapKey}`, 'Cycle theme / No-overlap video'],
+    ['SPACE', 'Play / Pause playback'],
+    ['LEFT / RIGHT', 'Step -1 / +1 video frame'],
+    ['Shift+LEFT/RIGHT', 'Precision step -1ms / +1ms (0.001s)'],
+    ['Ctrl+LEFT/RIGHT', 'Fine step -10ms / +10ms (0.010s)'],
     ['UP / DOWN', 'Select previous / next section'],
-    ['k  /  l  /  m', 'KF Snap / Loop / Mute audio'],
-    [`ENTER / ${config.previewExportKey}`, 'Smart Export / Preview in ffplay'],
+    [`${config.moveLeftKey} / Right`, 'Reorder active section left / right'],
+    [`${config.setStartKey} / ${config.setEndKey}`, 'Set section In / Out to playhead'],
+    [`${config.splitKey} / ${config.deleteKey}`, 'Split at playhead / Cut or Restore'],
+    [config.joinKey, 'Add / combine another video clip'],
+    [config.speedKey, 'Type speed (0-9, ., Enter, Esc)'],
+    ['a / m', 'Cycle audio track / Mute audio'],
+    ['k / l', 'Keyframe Snap / Loop section'],
+    [`ENTER / ${config.previewExportKey}`, 'Export video / Preview in ffplay'],
   ];
 
   const binMode = config.autoResolvePortableBins ? 'Portable' : 'PATH';
   const outDesc = config.outputDir.trim()
     ? config.outputDir.trim()
     : `Source folder (*${config.outputSuffix})`;
+  const outFmtDesc = config.outputFormat.trim()
+    ? config.outputFormat.trim()
+    : `source / ${config.fallbackFormat}`;
+  const isVaapi = config.videoEncoder.includes('vaapi');
+  const qStr = isVaapi
+    ? `QP ${config.vaapiQp}`
+    : `CRF ${config.videoCrf} · ${config.videoPreset}`;
+  const behStr = `SkipCuts:${config.skipExcludedInPreview ? 'ON' : 'OFF'} · NoOverlap:${config.avoidVideoOverlap ? 'ON' : 'OFF'} · AutoPlay:${config.previewAfterExport ? 'ON' : 'OFF'}`;
 
   const guideEntries: Array<
     { heading: string } | { label: string; text: string }
   > = [
-    { heading: 'Mouse & Timeline' },
-    { label: 'Drag section', text: 'Drag block body horizontally to rearrange' },
-    { label: 'Drag edge', text: 'Resize boundary (keeps cut part visible)' },
-    { label: 'Playhead/Wheel', text: 'Drag red cap/ruler or wheel (Shift=1f)' },
-    { label: 'Combine clips', text: 'Press j (+Vid) to append & arrange 2+ videos' },
-    { heading: 'Export & Preview' },
-    { label: 'Lossless Copy', text: '1.0x keyframe-aligned cut copies stream' },
-    { label: 'All Formats', text: 'Normalizes mixed resolutions & audio' },
-    { label: 'Live Preview', text: 'Switches clips & skips cuts automatically' },
+    { heading: 'Mouse & Wheel (No Buttons)' },
+    { label: 'Wheel', text: 'Seek 1.0s · Shift=1f · Ctrl=1ms' },
+    { label: 'Drag section', text: 'Drag block horizontally to reorder' },
+    { label: 'Drag edge/cap', text: 'Trim In/Out edge or scrub playhead' },
+    { heading: 'Hidden Config Options (trimmer.conf)' },
+    { label: 'Export mode', text: `${config.exportMode} (auto/copy/reencode) · ${outFmtDesc}` },
+    { label: 'Video encode', text: `${config.videoEncoder} · ${qStr}` },
+    { label: 'Audio encode', text: `${config.audioEncoder} @ ${config.audioBitrate}` },
+    { label: 'Precision/UI', text: `Min 0.001s · Snap ${config.snapThresholdSec.toFixed(2)}s · Scale ${config.uiScale.toFixed(1)}x` },
+    { label: 'Behavior', text: behStr },
     { heading: 'Environment & Paths' },
-    { label: 'ffmpeg', text: `${binMode} · ${sourcesCount} clip(s) · ${config.videoEncoder}` },
+    { label: 'Live Preview', text: 'Switches clips & skips cuts automatically' },
+    { label: 'ffmpeg / Clips', text: `${binMode} · ${sourcesCount} clip(s) loaded` },
     { label: 'ffprobe/play', text: `${binMode} · ${keyframesCount} keyframes loaded` },
     { label: 'Output', text: outDesc },
   ];
@@ -3403,7 +3421,7 @@ function OsdHelpModal({
   const renderShortcuts = (x: number, y: number, w: number, h: number, showHeading: boolean) => {
     let curY = y;
     let availH = h;
-    const headH = showHeading ? Math.max(18, Math.min(24, Math.floor(h * 0.085))) : 0;
+    const headH = showHeading ? Math.max(18, Math.min(24, Math.floor(h * 0.08))) : 0;
     if (showHeading) {
       curY += headH + 2;
       availH = Math.max(40, h - headH - 2);
@@ -3411,8 +3429,8 @@ function OsdHelpModal({
     const rowH = availH / shortcuts.length;
     const fs = clamp(Math.floor(rowH * 0.54), 9, 13);
     const keyFs = clamp(fs - 1, 9, 12);
-    const keyW = clamp(Math.floor(w * 0.3), 66, 118);
-    const keyMaxChars = Math.max(7, Math.floor((keyW - 4) / (keyFs * 0.6)));
+    const keyW = clamp(Math.floor(w * 0.34), 76, 136);
+    const keyMaxChars = Math.max(8, Math.floor((keyW - 4) / (keyFs * 0.58)));
     const descX = x + keyW + 10;
     const descMaxChars = Math.max(12, Math.floor((w - keyW - 14) / (fs * 0.58)));
 
@@ -3427,7 +3445,7 @@ function OsdHelpModal({
             fontWeight={700}
             fontFamily="Plus Jakarta Sans, sans-serif"
           >
-            Keyboard Shortcuts
+            Shortcuts &amp; Precision Keys
           </text>
         )}
         {shortcuts.map(([k, desc], idx) => {
@@ -3476,7 +3494,7 @@ function OsdHelpModal({
     const rowH = h / guideEntries.length;
     const fs = clamp(Math.floor(rowH * 0.54), 9, 13);
     const headFs = clamp(fs, 10, 13);
-    const lblW = clamp(Math.floor(w * 0.29), 68, 114);
+    const lblW = clamp(Math.floor(w * 0.3), 72, 120);
     const lblMaxChars = Math.max(8, Math.floor((lblW - 6) / (fs * 0.58)));
     const valX = x + lblW + 8;
     const valMaxChars = Math.max(12, Math.floor((w - lblW - 12) / (fs * 0.56)));
@@ -3545,7 +3563,7 @@ function OsdHelpModal({
     ? layoutFlexRow(
         [
           { id: 'help_tab_1', label: '1. Shortcuts', weight: 1, active: helpTab === 1, onClick: () => onSelectTab(1) },
-          { id: 'help_tab_2', label: '2. Guide & Tools', weight: 1, active: helpTab === 2, onClick: () => onSelectTab(2) },
+          { id: 'help_tab_2', label: '2. Options & Guide', weight: 1, active: helpTab === 2, onClick: () => onSelectTab(2) },
         ],
         mx + innerPad,
         contentW,
@@ -3557,7 +3575,7 @@ function OsdHelpModal({
   const colW = Math.floor((contentW - colGap) / 2);
   const footerFs = mh < 320 ? 10 : 11;
   const footerMsg = twoCol
-    ? 'Press Esc, h, ? or click outside to close  ·  Customize keys & encoder in script-opts/trimmer.conf'
+    ? 'Press Esc, h, ? or click outside to close  ·  Customize all hidden options in script-opts/trimmer.conf'
     : 'Esc / h / click outside to close  ·  1 / 2 switch tab';
 
   const thW = mw < 480 ? 80 : 126;

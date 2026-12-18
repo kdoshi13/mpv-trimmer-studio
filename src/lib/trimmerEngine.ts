@@ -433,7 +433,7 @@ export function getTimelineSlots(sections: Section[]): {
 } {
   let cursor = 0;
   const slots: TimelineSlot[] = sections.map((sec, idx) => {
-    const dur = Math.max(0.05, sec.endTime - sec.startTime);
+    const dur = Math.max(0.001, sec.endTime - sec.startTime);
     const slotStart = cursor;
     const slotEnd = cursor + dur;
     cursor = slotEnd;

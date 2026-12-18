@@ -73,7 +73,7 @@ local opts = {
     snap_threshold_sec       = 0.75,
     skip_excluded_in_preview = true,
     avoid_video_overlap      = false,
-    min_section_duration     = 0.05,
+    min_section_duration     = 0.001,
     wheel_seek_step          = 1.0,     -- Seconds per mouse-wheel tick when editor is open
     auto_resolve_portable_bins = true,  -- Auto-find ffmpeg/ffprobe/ffplay next to mpv
     preview_after_export     = false,   -- Auto-open exported file in ffplay on success
@@ -234,14 +234,15 @@ local TIER_SPECS = {
         H_ruler        = 22,
         H_tl           = 56,
         btn_h          = 26,
-        gap            = 6,
+        btn_rows       = 2,
+        gap            = 4,
         gap_tl_actions = 6,
-        cols           = 7,
+        cols           = 13,
         font_sz        = 17,
         pad_x          = 16,
         pad_top        = 2,
-        pad_bottom     = 12,
-        right_col_w    = 336,
+        pad_bottom     = 10,
+        right_col_w    = 368,
         ticks          = 12,
     },
     compact = {
@@ -249,9 +250,10 @@ local TIER_SPECS = {
         H_ruler        = 18,
         H_tl           = 44,
         btn_h          = 22,
-        gap            = 5,
+        btn_rows       = 2,
+        gap            = 4,
         gap_tl_actions = 4,
-        cols           = 6,
+        cols           = 13,
         font_sz        = 15,
         pad_x          = 12,
         pad_top        = 2,
@@ -264,9 +266,10 @@ local TIER_SPECS = {
         H_ruler        = 14,
         H_tl           = 36,
         btn_h          = 18,
-        gap            = 4,
+        btn_rows       = 2,
+        gap            = 3,
         gap_tl_actions = 2,
-        cols           = 4,
+        cols           = 13,
         font_sz        = 13,
         pad_x          = 8,
         pad_top        = 2,
@@ -280,9 +283,9 @@ local LAYOUT = {
     tier         = "full",
     tight_h      = false,
     panel_x      = 16,
-    panel_y      = 500,
+    panel_y      = 508,
     panel_w      = 1248,
-    panel_h      = 208,
+    panel_h      = 200,
 
     track_x      = 32,
     track_w      = 1216,
@@ -293,16 +296,16 @@ local LAYOUT = {
     timeline_y   = 572,
     timeline_h   = 56,
 
-    ctrl_y       = 628,
-    h_actions    = 70,
+    ctrl_y       = 634,
+    h_actions    = 64,
     btn_h        = 26,
-    btn_w        = 171,
-    cols         = 7,
-    row_gap      = 6,
-    btn_gap      = 6,
+    btn_w        = 91,
+    cols         = 13,
+    row_gap      = 4,
+    btn_gap      = 4,
     btn_rows     = 2,
     font_sz      = 17,
-    right_col_w  = 320,
+    right_col_w  = 368,
     ticks        = 12,
     status_y     = 0,
     status_h     = 26,
@@ -325,8 +328,9 @@ status_overlay.res_y = REF_H
 local state = {
     active             = false,
     duration           = 0,
-    time_pos           = 0,
-    paused             = false,
+    time_pos              = 0,
+    manual_seek_lock_until = 0,
+    paused                = false,
     filepath           = nil,
 
     -- Dynamic aspect-correct virtual OSD dimensions (1:1 square pixels)
@@ -393,7 +397,6 @@ local state = {
     seek_flush_timer   = nil,
     hitboxes           = {},
     layout_boxes       = {},
-    action_page        = 1,
     speed_input_active = false,
     speed_input_buf    = "",
 
@@ -722,7 +725,8 @@ local function compute_canvas()
 end
 
 local function compute_tier_panel_h(spec, include_status)
-    local h_actions = 2 * spec.btn_h + 3 * spec.gap
+    local rows = spec.btn_rows or 4
+    local h_actions = rows * spec.btn_h + (rows + 1) * spec.gap
     local base_h = spec.H_header + spec.H_ruler + spec.H_tl + (spec.gap_tl_actions or 0) + h_actions + spec.pad_top + spec.pad_bottom
     if include_status then
         return base_h + spec.btn_h + spec.gap, h_actions
@@ -783,7 +787,7 @@ local function compute_layout(opt_w, opt_h)
 
     local cols  = spec.cols
     local gap   = spec.gap
-    local btn_w = math.max(24, math.floor((panel_w - (cols + 1) * gap) / cols))
+    local btn_w = math.max(14, math.floor((panel_w - (cols + 1) * gap) / cols))
     local right_col_w = math.min(spec.right_col_w, math.floor(track_w * 0.46))
 
     LAYOUT = {
@@ -810,7 +814,7 @@ local function compute_layout(opt_w, opt_h)
         cols         = cols,
         row_gap      = gap,
         btn_gap      = gap,
-        btn_rows     = 2,
+        btn_rows     = spec.btn_rows or 4,
         font_sz      = spec.font_sz,
         right_col_w  = right_col_w,
         ticks        = spec.ticks,
@@ -936,7 +940,7 @@ local function is_near_keyframe(t, kf_list, tol)
             best_diff = prev_diff
         end
     end
-    local limit = tol or 0.05
+    local limit = tol or 0.005
     if best_diff <= limit then
         return true, best_kf
     end
@@ -1332,7 +1336,10 @@ local function sync_preview_speed(t)
 
     -- Follow arranged order during live playback
     if sec and (sec.src_idx or 1) == (state.current_src_idx or 1) then
-        if pos >= sec.start_time - 0.03 and pos <= sec.end_time - 0.025 then
+        local sec_dur = math.max(opts.min_section_duration, sec.end_time - sec.start_time)
+        local start_tol = math.min(0.03, math.max(0.0005, sec_dur * 0.25))
+        local end_tol   = math.min(0.025, math.max(0.0005, sec_dur * 0.25))
+        if pos >= sec.start_time - start_tol and pos <= sec.end_time - end_tol then
             if not sec.excluded then
                 local cur_speed = mp.get_property_number("speed", 1.0)
                 if math.abs(cur_speed - sec.speed) > 0.005 then
@@ -1340,7 +1347,7 @@ local function sync_preview_speed(t)
                 end
                 return
             end
-        elseif pos > sec.end_time - 0.025 and not state.paused and not state.dragging then
+        elseif pos > sec.end_time - end_tol and not state.paused and not state.dragging then
             -- Advance sequentially to the next kept section in arranged order
             local now = mp.get_time()
             if (now - state.last_skip_time) < 0.12 then return end
@@ -1382,7 +1389,7 @@ local function sync_preview_speed(t)
         for ci = act_idx, #state.sections do
             local candidate = state.sections[ci]
             if not candidate.excluded then
-                if (candidate.src_idx or 1) ~= (state.current_src_idx or 1) or candidate.start_time > pos + 0.02 then
+                if (candidate.src_idx or 1) ~= (state.current_src_idx or 1) or candidate.start_time > pos + 0.002 then
                     next_kept = candidate
                     next_idx = ci
                     break
@@ -1403,9 +1410,13 @@ local function sync_preview_speed(t)
             schedule_render()
         else
             local kept = get_kept_sections()
-            if #kept > 0 and (kept[#kept].src_idx or 1) == (state.current_src_idx or 1) and pos >= kept[#kept].end_time - 0.02 then
-                state.last_skip_time = now
-                mp.set_property_bool("pause", true)
+            if #kept > 0 and (kept[#kept].src_idx or 1) == (state.current_src_idx or 1) then
+                local last_kept = kept[#kept]
+                local last_tol = math.min(0.02, math.max(0.0005, (last_kept.end_time - last_kept.start_time) * 0.25))
+                if pos >= last_kept.end_time - last_tol then
+                    state.last_skip_time = now
+                    mp.set_property_bool("pause", true)
+                end
             end
         end
     end
@@ -1587,8 +1598,8 @@ local function set_active_boundary(edge)
     if edge == "start" then
         local prev = state.sections[idx - 1]
         local nxt  = state.sections[idx + 1]
-        local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.02
-        local same_nxt  = nxt  and (nxt.src_idx or 1) == (sec.src_idx or 1)  and math.abs(nxt.start_time - sec.end_time) < 0.02
+        local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.0005
+        local same_nxt  = nxt  and (nxt.src_idx or 1) == (sec.src_idx or 1)  and math.abs(nxt.start_time - sec.end_time) < 0.0005
         if sec.excluded and same_nxt and not nxt.excluded then
             local clamped = clamp(t, sec.start_time, nxt.end_time - min_d)
             if clamped <= sec.start_time + min_d then
@@ -1628,8 +1639,8 @@ local function set_active_boundary(edge)
     elseif edge == "end" then
         local prev = state.sections[idx - 1]
         local nxt  = state.sections[idx + 1]
-        local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.02
-        local same_nxt  = nxt  and (nxt.src_idx or 1) == (sec.src_idx or 1)  and math.abs(nxt.start_time - sec.end_time) < 0.02
+        local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.0005
+        local same_nxt  = nxt  and (nxt.src_idx or 1) == (sec.src_idx or 1)  and math.abs(nxt.start_time - sec.end_time) < 0.0005
         if sec.excluded and same_prev and not prev.excluded then
             local clamped = clamp(t, prev.start_time + min_d, sec.end_time)
             if clamped >= sec.end_time - min_d then
@@ -2319,8 +2330,8 @@ local function can_use_fast_copy(kept, src_ext, out_ext)
     local sec_src = get_section_source(sec)
     local src_dur = (sec_src and sec_src.duration and sec_src.duration > 0) and sec_src.duration or (state.duration or 0)
     local kfs = (sec_src and sec_src.keyframes) or ((sec.src_idx or 1) == (state.current_src_idx or 1) and state.keyframes) or {}
-    local start_safe = (sec.start_time <= 0.05) or is_near_keyframe(sec.start_time, kfs, 0.04)
-    local end_safe   = (src_dur > 0 and sec.end_time >= src_dur - 0.1) or is_near_keyframe(sec.end_time, kfs, 0.04)
+    local start_safe = (sec.start_time <= 0.0005) or is_near_keyframe(sec.start_time, kfs, 0.005)
+    local end_safe   = (src_dur > 0 and sec.end_time >= src_dur - 0.0005) or is_near_keyframe(sec.end_time, kfs, 0.005)
     return start_safe and end_safe
 end
 
@@ -2347,13 +2358,13 @@ local function build_export_command(kept, out_path, src_ext, out_ext, force_reen
 
         local copy_start = sec.start_time
         local kfs = (sec_src and sec_src.keyframes) or ((sec.src_idx or 1) == (state.current_src_idx or 1) and state.keyframes) or {}
-        if copy_start > 0.05 then
-            local ok_kf, matched_kf = is_near_keyframe(copy_start, kfs, 0.04)
+        if copy_start > 0.0005 then
+            local ok_kf, matched_kf = is_near_keyframe(copy_start, kfs, 0.005)
             if ok_kf and matched_kf and matched_kf > 0 then
                 copy_start = matched_kf
             end
         end
-        local dur = math.max(0.01, sec.end_time - copy_start)
+        local dur = math.max(0.001, sec.end_time - copy_start)
         local args = {
             resolved_bins.ffmpeg,
             "-y",
@@ -2455,7 +2466,7 @@ local function build_export_command(kept, out_path, src_ext, out_ext, force_reen
                 )
                 table.insert(chains, a_chain)
             else
-                local adj_d = math.max(0.01, (sec.end_time - sec.start_time) / sec.speed)
+                local adj_d = math.max(0.001, (sec.end_time - sec.start_time) / sec.speed)
                 table.insert(chains, string.format(
                     "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=%.6f[a%d]",
                     adj_d, idx
@@ -2983,11 +2994,13 @@ local function layout_button_row(ass, items, start_x, y, total_w, h, gap, font_s
 end
 
 local function layout_button_grid_row(ass, items, start_x, y, btn_w, btn_h, gap, cols, font_size)
-    local limit = math.min(#items, cols)
-    for col = 1, limit do
-        local item = items[col]
+    local col = 1
+    for _, item in ipairs(items) do
+        if col > cols then break end
+        local span = item.fill_row and (cols - col + 1) or math.max(1, math.min(cols - col + 1, item.span or 1))
         local bx = start_x + (col - 1) * (btn_w + gap)
-        draw_button(ass, item.id, bx, y, btn_w, btn_h, item.label, {
+        local bw = span * btn_w + (span - 1) * gap
+        draw_button(ass, item.id, bx, y, bw, btn_h, item.label, {
             active    = item.active,
             disabled  = item.disabled,
             variant   = item.variant,
@@ -2996,6 +3009,7 @@ local function layout_button_grid_row(ass, items, start_x, y, btn_w, btn_h, gap,
             on_click  = item.on_click,
             track_box = true,
         })
+        col = col + span
     end
 end
 
@@ -3135,26 +3149,28 @@ end
 local function draw_help_shortcuts_col(ass, x, y, w, h, show_heading)
     local rows = {
         { opts.toggle_key .. " / Esc",                          "Toggle editor / close help" },
-        { opts.help_key .. " / ? / F1",                         "Open or close this help page" },
-        { opts.theme_key .. " / " .. opts.avoid_overlap_key,      "Cycle theme / Toggle no-overlap video" },
-        { opts.split_key,                                       "Split section at playhead" },
-        { opts.set_start_key .. " / " .. opts.set_end_key,      "Set section In / Out to playhead" },
-        { opts.move_left_key .. " / Right",                     "Reorder active section left / right" },
-        { opts.join_key,                                        "Add / combine another video clip" },
-        { opts.delete_key,                                      "Drop or restore active section" },
-        { opts.speed_key,                                       "Enter numeric speed (0-9, ., Enter)" },
+        { opts.help_key .. " / ? / F1",                         "Open or close help (1/2/Tab tabs)" },
+        { opts.theme_key .. " / " .. opts.avoid_overlap_key,      "Cycle theme / No-overlap video" },
         { opts.play_pause_key,                                  "Play / Pause playback" },
-        { opts.step_back_key .. " / " .. opts.step_fwd_key,     "Step backward / forward 1 frame" },
+        { opts.step_back_key .. " / " .. opts.step_fwd_key,       "Step -1 / +1 video frame" },
+        { "Shift+" .. opts.step_back_key .. "/" .. opts.step_fwd_key, "Precision step -1ms / +1ms (0.001s)" },
+        { "Ctrl+" .. opts.step_back_key .. "/" .. opts.step_fwd_key,  "Fine step -10ms / +10ms (0.010s)" },
         { opts.prev_section_key .. " / " .. opts.next_section_key, "Select previous / next section" },
+        { opts.move_left_key .. " / Right",                     "Reorder active section left / right" },
+        { opts.set_start_key .. " / " .. opts.set_end_key,      "Set section In / Out to playhead" },
+        { opts.split_key .. " / " .. opts.delete_key,           "Split at playhead / Cut or Restore" },
+        { opts.join_key,                                        "Add / combine another video clip" },
+        { opts.speed_key,                                       "Type speed (0-9, ., Enter, Esc)" },
+        { opts.audio_cycle_key .. " / " .. opts.mute_key,       "Cycle audio track / Mute audio" },
         { opts.snap_key .. " / " .. opts.loop_key,              "Keyframe Snap / Loop section" },
-        { opts.export_key .. " / " .. opts.preview_export_key,  "Export / Preview in ffplay" },
+        { opts.export_key .. " / " .. opts.preview_export_key,  "Export video / Preview in ffplay" },
     }
 
     local cur_y = y
     local avail_h = h
     if show_heading then
-        local head_h = math.max(18, math.min(24, math.floor(h * 0.085)))
-        draw_text(ass, x, cur_y + head_h / 2, "Keyboard Shortcuts", clamp(math.floor(head_h * 0.62), 11, 13), opts.accent_color, 4, true)
+        local head_h = math.max(18, math.min(24, math.floor(h * 0.08)))
+        draw_text(ass, x, cur_y + head_h / 2, "Shortcuts & Precision Keys", clamp(math.floor(head_h * 0.62), 11, 13), opts.accent_color, 4, true)
         cur_y = cur_y + head_h + 2
         avail_h = math.max(40, h - head_h - 2)
     end
@@ -3162,8 +3178,8 @@ local function draw_help_shortcuts_col(ass, x, y, w, h, show_heading)
     local row_h = avail_h / #rows
     local fs = clamp(math.floor(row_h * 0.54), 9, 13)
     local key_fs = clamp(fs - 1, 9, 12)
-    local key_w = clamp(math.floor(w * 0.30), 66, 118)
-    local key_max_chars = math.max(7, math.floor((key_w - 4) / (key_fs * 0.60)))
+    local key_w = clamp(math.floor(w * 0.34), 76, 136)
+    local key_max_chars = math.max(8, math.floor((key_w - 4) / (key_fs * 0.58)))
     local desc_x = x + key_w + 10
     local desc_max_chars = math.max(12, math.floor((w - key_w - 14) / (fs * 0.58)))
 
@@ -3184,19 +3200,30 @@ local function draw_help_guide_col(ass, x, y, w, h)
     local bin_y = resolved_bins.ffplay_local and "Portable" or "PATH"
     local out_desc = (opts.output_dir ~= "" and opts.output_dir) or ("Source folder (*" .. opts.output_suffix .. ")")
     local kf_info = state.kf_probing and "Scanning..." or (#state.keyframes .. " keyframes loaded")
+    local out_fmt = (opts.output_format ~= "" and opts.output_format) or ("source / " .. opts.fallback_format)
+    local is_vaapi = string.find(tostring(opts.video_encoder or ""), "vaapi") ~= nil
+    local q_str = is_vaapi and string.format("QP %s", tostring(opts.vaapi_qp)) or string.format("CRF %s · %s", tostring(opts.video_crf), tostring(opts.video_preset))
+    local beh_str = string.format(
+        "SkipCuts:%s · NoOverlap:%s · AutoPlay:%s",
+        state.skip_excluded and "ON" or "OFF",
+        state.avoid_overlap and "ON" or "OFF",
+        opts.preview_after_export and "ON" or "OFF"
+    )
 
     local entries = {
-        { heading = "Mouse & Timeline" },
-        { label = "Drag section",   text = "Drag block body horizontally to rearrange" },
-        { label = "Drag edge",      text = "Resize boundary (keeps cut part visible)" },
-        { label = "Playhead/Wheel", text = "Drag red cap/ruler or wheel (Shift=1f)" },
-        { label = "Combine clips",  text = "Press j (+Vid) to append & arrange 2+ videos" },
-        { heading = "Export & Preview" },
-        { label = "Lossless Copy",  text = "1.0x keyframe-aligned cut copies stream" },
-        { label = "All Formats",    text = "Normalizes mixed resolutions & audio" },
-        { label = "Live Preview",   text = "Switches clips & skips cuts automatically" },
+        { heading = "Mouse & Wheel (No Buttons)" },
+        { label = "Wheel",          text = string.format("Seek %.1fs · Shift=1f · Ctrl=1ms", opts.wheel_seek_step) },
+        { label = "Drag Section",   text = "Drag block horizontally to reorder" },
+        { label = "Drag Edge/Cap",  text = "Trim In/Out edge or scrub playhead" },
+        { heading = "Hidden Config Options (trimmer.conf)" },
+        { label = "Export Mode",    text = string.format("%s (auto/copy/reencode) · %s", opts.export_mode, out_fmt) },
+        { label = "Video Encode",   text = string.format("%s · %s", opts.video_encoder, q_str) },
+        { label = "Audio Encode",   text = string.format("%s @ %s", opts.audio_encoder, opts.audio_bitrate) },
+        { label = "Precision/UI",   text = string.format("Min %.3fs · Snap %.2fs · Scale %.1fx", opts.min_section_duration, opts.snap_threshold_sec, opts.ui_scale) },
+        { label = "Behavior",       text = beh_str },
         { heading = "Environment & Paths" },
-        { label = "ffmpeg",         text = bin_f .. " · " .. #state.sources .. " clip(s) · " .. opts.video_encoder },
+        { label = "Live Preview",   text = "Switches clips & skips cuts automatically" },
+        { label = "ffmpeg / Clips", text = bin_f .. " · " .. #state.sources .. " clip(s) loaded" },
         { label = "ffprobe/play",   text = bin_p .. " / " .. bin_y .. " · " .. kf_info },
         { label = "Output",         text = out_desc },
     }
@@ -3204,7 +3231,7 @@ local function draw_help_guide_col(ass, x, y, w, h)
     local row_h = h / #entries
     local fs = clamp(math.floor(row_h * 0.54), 9, 13)
     local head_fs = clamp(fs, 10, 13)
-    local lbl_w = clamp(math.floor(w * 0.29), 68, 114)
+    local lbl_w = clamp(math.floor(w * 0.30), 72, 120)
     local lbl_max_chars = math.max(8, math.floor((lbl_w - 6) / (fs * 0.58)))
     local val_x = x + lbl_w + 8
     local val_max_chars = math.max(12, math.floor((w - lbl_w - 12) / (fs * 0.56)))
@@ -3231,8 +3258,8 @@ local function draw_help_page(ass)
     local cw = state.canvas_w
     local ch = state.canvas_h
     local pad_outer = cw < 480 and 8 or (cw < 720 and 12 or 18)
-    local mw = math.min(860, math.max(160, cw - pad_outer * 2))
-    local mh = math.min(476, math.max(120, ch - pad_outer * 2))
+    local mw = math.min(900, math.max(160, cw - pad_outer * 2))
+    local mh = math.min(498, math.max(120, ch - pad_outer * 2))
     mw = math.min(mw, math.max(120, cw - 8))
     mh = math.min(mh, math.max(100, ch - 8))
     local mx = math.floor((cw - mw) / 2)
@@ -3280,8 +3307,8 @@ local function draw_help_page(ass)
         local tab_y = my + header_h + 5
         local tab_fs = mh < 230 and 10 or 12
         layout_button_row(ass, {
-            { id = "help_tab_1", label = "1. Shortcuts",     weight = 1, active = state.help_tab == 1, on_click = function() set_help_tab(1) end },
-            { id = "help_tab_2", label = "2. Guide & Tools", weight = 1, active = state.help_tab == 2, on_click = function() set_help_tab(2) end },
+            { id = "help_tab_1", label = "1. Shortcuts",       weight = 1, active = state.help_tab == 1, on_click = function() set_help_tab(1) end },
+            { id = "help_tab_2", label = "2. Options & Guide", weight = 1, active = state.help_tab == 2, on_click = function() set_help_tab(2) end },
         }, mx + inner_pad, tab_y, mw - inner_pad * 2, tab_h, 6, tab_fs)
         body_y = tab_y + tab_h + 6
     end
@@ -3312,7 +3339,7 @@ local function draw_help_page(ass)
         draw_rect(ass, mx + inner_pad, fy, content_w, 1, opts.panel_border, "50", 0, nil, 0)
         local footer_fs = mh < 320 and 10 or 11
         local footer_msg = two_col
-            and "Press Esc, h, ? or click outside to close  ·  Customize keys & encoder in script-opts/trimmer.conf"
+            and "Press Esc, h, ? or click outside to close  ·  Customize all hidden options in script-opts/trimmer.conf"
             or "Esc / h / click outside to close  ·  1 / 2 switch tab"
         local max_c = math.max(18, math.floor(content_w / (footer_fs * 0.56)))
         draw_text(ass, mx + mw / 2, fy + footer_h / 2, truncate_right(footer_msg, max_c), footer_fs, opts.text_muted, 5, false)
@@ -3477,10 +3504,10 @@ local function render_ui()
                 state.active_section,
                 #state.sections,
                 status_lbl,
-                format_time(sec.start_time),
-                format_time(sec.end_time),
-                format_time(orig_dur),
-                format_time(adj_dur),
+                format_time(sec.start_time, true),
+                format_time(sec.end_time, true),
+                format_time(orig_dur, true),
+                format_time(adj_dur, true),
                 format_speed(sec.speed)
             )
         else
@@ -3490,8 +3517,8 @@ local function render_ui()
                 state.active_section,
                 #state.sections,
                 status_lbl,
-                format_time(sec.start_time),
-                format_time(sec.end_time),
+                format_time(sec.start_time, true),
+                format_time(sec.end_time, true),
                 format_speed(sec.speed)
             )
         end
@@ -3501,7 +3528,7 @@ local function render_ui()
     local clips_badge = multi_clips and string.format("%dV · ", #state.sources) or ""
     local info_right = string.format(
         "%s%s · %d/%d Kept · Out %s · %s",
-        clips_badge, kf_info, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_full
+        clips_badge, kf_info, #kept, #state.sections, format_time(get_total_export_duration(), true), export_mode_full
     )
 
     local hdr_left_fs  = math.max(10, font_sz - 4)
@@ -3660,7 +3687,7 @@ local function render_ui()
             if sw >= 70 then
                 local line_gap = math.max(5, math.floor(blk_fs * 0.70))
                 local line1 = string.format("#%d %s", i, speed_or_cut)
-                local line2 = format_time((s.end_time - s.start_time) / s.speed)
+                local line2 = format_time((s.end_time - s.start_time) / s.speed, true)
                 draw_text(ass, sx + sw / 2, cy - line_gap, line1, blk_fs, opts.text_color, 5, true, "10", lbl_clip)
                 draw_text(ass, sx + sw / 2, cy + line_gap, line2, blk_fs, opts.text_color, 5, false, "10", lbl_clip)
             else
@@ -3739,120 +3766,112 @@ local function render_ui()
     local cur_spd = sec and sec.speed or 1.0
     local is_excluded = sec and sec.excluded or false
     local audio_tr = get_selected_audio_track()
-    local audio_lbl = "Audio: None"
+    local audio_lbl = tier == "mini" and "Aud -" or (tier == "compact" and "Aud -" or "Audio: None")
     if audio_tr then
-        local tag = audio_tr.lang ~= "" and audio_tr.lang or (audio_tr.title ~= "" and audio_tr.title or "trk")
-        audio_lbl = string.format("Audio: #%d (%s)", audio_tr.id, tag)
+        if tier == "mini" then
+            audio_lbl = string.format("#%d", audio_tr.id)
+        elseif tier == "compact" then
+            audio_lbl = string.format("Aud #%d", audio_tr.id)
+        else
+            audio_lbl = string.format("Audio: #%d", audio_tr.id)
+        end
     end
 
-    local spd_str = string.format("%.2fx", cur_spd)
+    local spd_str = format_speed(cur_spd)
     local spd_typed = (state.speed_input_buf ~= "" and state.speed_input_buf or "_") .. "x"
     local spd_lbl = state.speed_input_active
-        and ("Speed: " .. spd_typed)
-        or ("Speed: " .. spd_str .. " (" .. opts.speed_key .. ")")
+        and ("Spd: " .. spd_typed)
+        or (tier == "mini" and spd_str or (tier == "compact" and ("Spd " .. spd_str) or ("Speed: " .. spd_str)))
+
+    local export_lbl
+    if tier == "mini" then
+        export_lbl = (#kept == 0) and "NoCut" or "Export"
+    elseif tier == "compact" then
+        export_lbl = (#kept == 0) and "NoCut" or ("Export · " .. export_mode_short)
+    else
+        export_lbl = (#kept == 0) and "No Cuts" or ("Export · " .. export_mode_full)
+    end
 
     local export_item
     if state.export_running then
         export_item = {
             id       = "cancel_export",
-            label    = "Cancel Export",
+            label    = tier == "mini" and "Cancel" or "Cancel Export",
             variant  = "danger",
             bold     = true,
+            fill_row = true,
             on_click = cancel_export,
         }
     else
         export_item = {
             id       = "export",
-            label    = (#kept == 0) and "No Cuts" or ("Export · " .. export_mode_full),
+            label    = export_lbl,
             variant  = "primary",
             disabled = (#kept == 0),
             bold     = true,
+            fill_row = true,
             on_click = run_export,
         }
     end
 
-    -- Ordered action catalog (Row 1 -> Row 2 overflow -> Tools on Page 2+)
-    -- Page 1 always surfaces primary Export · Mode alongside playback/edit controls.
-    local core_actions = {
-        { id = "play",       label = state.paused and "Play" or "Pause", on_click = function() mp.command("cycle pause") end },
-        { id = "step_back",  label = "-1f",                              on_click = function() mp.command("frame-back-step") end },
-        { id = "step_fwd",   label = "+1f",                              on_click = function() mp.command("frame-step") end },
-        { id = "prev_sec",   label = "< Sec",                            disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
-        { id = "next_sec",   label = "Sec >",                            disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
-        { id = "split",      label = "Split (s)",                        on_click = split_at_playhead },
-        { id = "set_in",     label = "In [",                             on_click = function() set_active_boundary("start") end },
-        { id = "set_out",    label = "Out ]",                            on_click = function() set_active_boundary("end") end },
-        { id = "exclude",    label = is_excluded and "Restore" or "Cut/Drop", active = is_excluded, on_click = toggle_exclude_active },
-        { id = "join_vid",   label = "+Vid (j)",                         active = multi_clips, on_click = pick_and_add_video },
-        { id = "loop",       label = "Loop",                             active = state.loop_active, on_click = toggle_loop },
-        { id = "snap",       label = "KF Snap",                          active = state.snap_keyframes, on_click = toggle_snap },
-        { id = "skip_cuts",  label = "Skip Cuts",                        active = state.skip_excluded, on_click = toggle_skip_excluded },
-        { id = "reset",      label = "Reset",                            on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
-        { id = "speed_input",label = spd_lbl,                            active = state.speed_input_active, disabled = not sec, on_click = function() if state.speed_input_active then exit_speed_input(true) else enter_speed_input() end end },
-        { id = "audio_cycle",label = audio_lbl,                          disabled = #state.audio_tracks == 0, on_click = cycle_audio_track },
-        { id = "mute",       label = state.mute_audio and "Muted" or "Mute", active = state.mute_audio, on_click = toggle_mute },
-        { id = "preview_out",label = "ffplay (p)",                       disabled = not state.last_export_path, on_click = preview_last_export },
-        { id = "theme",      label = "Theme (c)",                        on_click = cycle_theme },
-        { id = "help",       label = "Help (h)",                         active = state.help_open, on_click = toggle_help },
-        { id = "close",      label = "Close (" .. opts.toggle_key .. ")",on_click = function() mp.commandv("script-binding", "trimmer-toggle") end },
-        { id = "move_left",    label = "< Mv",                             disabled = #state.sections <= 1 or state.active_section <= 1, on_click = function() shift_active_section(-1) end },
-        { id = "move_right",   label = "Mv >",                             disabled = #state.sections <= 1 or state.active_section >= #state.sections, on_click = function() shift_active_section(1) end },
-        { id = "avoid_overlap",label = "No Overlap (" .. opts.avoid_overlap_key .. ")", active = state.avoid_overlap, on_click = toggle_avoid_overlap },
+    -- Two-row single-page action bar (Row 1 = 13 actions, Row 2 = 12 actions w/ Export spanning cols 12..13)
+    local all_actions = {
+        -- Row 1: Navigation, Ordering, Marking & Splitting (13)
+        { id = "play",          label = state.paused and "Play" or "Pause", on_click = function() mp.command("cycle pause") end },
+        { id = "step_back",     label = "-1f",                              on_click = function() mp.command("frame-back-step") end },
+        { id = "step_fwd",      label = "+1f",                              on_click = function() mp.command("frame-step") end },
+        { id = "prev_sec",      label = tier == "mini" and "<Sec" or "< Sec", disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
+        { id = "next_sec",      label = tier == "mini" and "Sec>" or "Sec >", disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
+        { id = "move_left",     label = tier == "mini" and "<Mv" or "< Mv",   disabled = #state.sections <= 1 or state.active_section <= 1, on_click = function() shift_active_section(-1) end },
+        { id = "move_right",    label = tier == "mini" and "Mv>" or "Mv >",   disabled = #state.sections <= 1 or state.active_section >= #state.sections, on_click = function() shift_active_section(1) end },
+        { id = "set_in",        label = tier == "mini" and "In[" or "In [",   on_click = function() set_active_boundary("start") end },
+        { id = "set_out",       label = tier == "mini" and "Out]" or "Out ]", on_click = function() set_active_boundary("end") end },
+        { id = "split",         label = tier == "full" and ("Split (" .. opts.split_key .. ")") or "Split", on_click = split_at_playhead },
+        { id = "exclude",       label = tier == "full" and (is_excluded and "Restore" or "Cut/Drop") or (is_excluded and "Keep" or "Cut"), active = is_excluded, on_click = toggle_exclude_active },
+        { id = "join_vid",      label = tier == "full" and ("+Vid (" .. opts.join_key .. ")") or "+Vid", active = multi_clips, on_click = pick_and_add_video },
+        { id = "snap",          label = tier == "mini" and "KF" or "KF Snap", active = state.snap_keyframes, on_click = toggle_snap },
+        -- Row 2: Speed, Audio, Modes, Utilities & Export (12)
+        { id = "skip_cuts",     label = tier == "full" and "Skip Cuts" or (tier == "compact" and "SkipCut" or "Skip"), active = state.skip_excluded, on_click = toggle_skip_excluded },
+        { id = "speed_input",   label = spd_lbl,                            active = state.speed_input_active, disabled = not sec, on_click = function() if state.speed_input_active then exit_speed_input(true) else enter_speed_input() end end },
+        { id = "audio_cycle",   label = audio_lbl,                          disabled = #state.audio_tracks == 0, on_click = cycle_audio_track },
+        { id = "mute",          label = state.mute_audio and "Muted" or "Mute", active = state.mute_audio, on_click = toggle_mute },
+        { id = "loop",          label = "Loop",                             active = state.loop_active, on_click = toggle_loop },
+        { id = "avoid_overlap", label = tier == "full" and "No Overlap" or (tier == "compact" and "NoOvlp" or "Ovlp"), active = state.avoid_overlap, on_click = toggle_avoid_overlap },
+        { id = "preview_out",   label = tier == "full" and ("ffplay (" .. opts.preview_export_key .. ")") or "ffplay", disabled = not state.last_export_path, on_click = preview_last_export },
+        { id = "reset",         label = tier == "mini" and "Rst" or "Reset", on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
+        { id = "theme",         label = tier == "full" and ("Theme (" .. opts.theme_key .. ")") or (tier == "compact" and "Theme" or "Thm"), on_click = cycle_theme },
+        { id = "help",          label = tier == "full" and ("Help (" .. opts.help_key .. ")") or (tier == "compact" and "Help" or "?"), active = state.help_open, on_click = toggle_help },
+        { id = "close",         label = "Close",                            on_click = function() mp.commandv("script-binding", "trimmer-toggle") end },
+        export_item,
     }
 
-    local slots_per_page = L.cols * 2
-    local page1_non_export = slots_per_page - 2 -- Reserve col (cols-1) for Export and col (cols) for More on Page 1
-    local extra_per_page   = slots_per_page - 1 -- Reserve last slot on Pages 2..N for More
-    local remaining_after_p1 = math.max(0, #core_actions - page1_non_export)
-    local total_pages = 1 + math.ceil(remaining_after_p1 / extra_per_page)
-    state.action_page = clamp(state.action_page or 1, 1, total_pages)
-
-    local page_items = {}
-    if state.action_page == 1 then
-        for idx = 1, math.min(#core_actions, page1_non_export) do
-            table.insert(page_items, core_actions[idx])
+    local btn_fs = tier == "full" and 11 or (tier == "compact" and 10 or 9)
+    local rows = {}
+    local cur_row = {}
+    local cur_col = 1
+    for _, item in ipairs(all_actions) do
+        local span = item.fill_row and math.max(1, L.cols - cur_col + 1) or math.max(1, item.span or 1)
+        if cur_col + span - 1 > L.cols and #cur_row > 0 then
+            table.insert(rows, cur_row)
+            cur_row = {}
+            cur_col = 1
+            span = item.fill_row and L.cols or math.min(L.cols, span)
         end
-        table.insert(page_items, export_item)
-        if total_pages > 1 then
-            table.insert(page_items, {
-                id       = "more_page",
-                label    = string.format("More 1/%d", total_pages),
-                on_click = function()
-                    state.action_page = 2
-                    schedule_render()
-                end,
-            })
-        end
-    else
-        local start_idx = page1_non_export + (state.action_page - 2) * extra_per_page + 1
-        local end_idx   = math.min(#core_actions, start_idx + extra_per_page - 1)
-        for idx = start_idx, end_idx do
-            table.insert(page_items, core_actions[idx])
-        end
-        table.insert(page_items, {
-            id       = "more_page",
-            label    = string.format("More %d/%d", state.action_page, total_pages),
-            on_click = function()
-                state.action_page = (state.action_page % total_pages) + 1
-                schedule_render()
-            end,
-        })
-    end
-
-    local row1_items, row2_items = {}, {}
-    for idx, item in ipairs(page_items) do
-        if idx <= L.cols then
-            table.insert(row1_items, item)
-        else
-            table.insert(row2_items, item)
+        table.insert(cur_row, item)
+        cur_col = cur_col + span
+        if cur_col > L.cols then
+            table.insert(rows, cur_row)
+            cur_row = {}
+            cur_col = 1
         end
     end
-
-    local row1_y = actions_y + L.btn_gap
-    local row2_y = row1_y + L.btn_h + L.btn_gap
-    local btn_fs = font_sz - 4
-    layout_button_grid_row(ass, row1_items, actions_x, row1_y, L.btn_w, L.btn_h, L.btn_gap, L.cols, btn_fs)
-    layout_button_grid_row(ass, row2_items, actions_x, row2_y, L.btn_w, L.btn_h, L.btn_gap, L.cols, btn_fs)
+    if #cur_row > 0 then
+        table.insert(rows, cur_row)
+    end
+    for r, row_items in ipairs(rows) do
+        local ry = actions_y + L.btn_gap + (r - 1) * (L.btn_h + L.btn_gap)
+        layout_button_grid_row(ass, row_items, actions_x, ry, L.btn_w, L.btn_h, L.btn_gap, L.cols, btn_fs)
+    end
 
     ----------------------------------------------------------------------------
     -- Zone 5: Status Badge Zone (bottom-right, height = btn_h, own row when visible)
@@ -3941,12 +3960,12 @@ local function find_handle_hit(mx, my)
 
         if dist_s <= hit_w and dist_s <= dist_e then
             local prev = state.sections[i - 1]
-            local linked = (prev and (prev.src_idx or 1) == (s.src_idx or 1) and math.abs(prev.end_time - s.start_time) < 0.02) and (i - 1) or nil
+            local linked = (prev and (prev.src_idx or 1) == (s.src_idx or 1) and math.abs(prev.end_time - s.start_time) < 0.0005) and (i - 1) or nil
             return { kind = "start", sec_idx = i, linked_idx = linked, orig_start = s.start_time, orig_end = s.end_time, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
         end
         if dist_e <= hit_w then
             local nxt = state.sections[i + 1]
-            local linked = (nxt and (nxt.src_idx or 1) == (s.src_idx or 1) and math.abs(nxt.start_time - s.end_time) < 0.02) and (i + 1) or nil
+            local linked = (nxt and (nxt.src_idx or 1) == (s.src_idx or 1) and math.abs(nxt.start_time - s.end_time) < 0.0005) and (i + 1) or nil
             return { kind = "end", sec_idx = i, linked_idx = linked, orig_start = s.start_time, orig_end = s.end_time, slot_start = sl.slot_start, slot_end = sl.slot_end, total_dur = total_tl_dur }
         end
     end
@@ -3967,6 +3986,7 @@ local function flush_pending_seek()
 end
 
 local function scrub_seek_to(t, force_exact, target_src_idx)
+    state.manual_seek_lock_until = 0
     local s_idx = target_src_idx or state.current_src_idx or 1
     local src_obj = state.sources[s_idx]
     local dur = (src_obj and src_obj.duration > 0) and src_obj.duration or state.duration
@@ -4175,6 +4195,21 @@ local function on_wheel_scrub(delta_sec)
     schedule_render()
 end
 
+local function step_ms(delta_ms)
+    if not state.active or state.duration <= 0 then return end
+    local max_dur = math.max(0, state.duration - 0.001)
+    local target = clamp(math.floor(((state.time_pos or 0) + delta_ms / 1000) * 1000 + 0.5) / 1000, 0, max_dur)
+    if not state.paused then
+        mp.set_property_bool("pause", true)
+        state.paused = true
+    end
+    state.time_pos = target
+    state.manual_seek_lock_until = mp.get_time() + 0.45
+    mp.commandv("seek", string.format("%.6f", target), "absolute+exact")
+    sync_preview_speed(target)
+    schedule_render()
+end
+
 local function on_mouse_left(event)
     if not state.active then return end
     state.mouse_x, state.mouse_y = get_mouse_osd()
@@ -4343,8 +4378,10 @@ local function enable_forced_bindings()
         if state.help_open then return end
         on_wheel_scrub(-opts.wheel_seek_step)
     end)
-    bind_forced("Shift+WHEEL_UP",        "trimmer-wheel-fstep",   guard_help(function() mp.command("frame-step") end))
-    bind_forced("Shift+WHEEL_DOWN",      "trimmer-wheel-bstep",   guard_help(function() mp.command("frame-back-step") end))
+    bind_forced("Shift+WHEEL_UP",        "trimmer-wheel-fstep",   guard_help(function() state.manual_seek_lock_until = 0; mp.command("frame-step") end))
+    bind_forced("Shift+WHEEL_DOWN",      "trimmer-wheel-bstep",   guard_help(function() state.manual_seek_lock_until = 0; mp.command("frame-back-step") end))
+    bind_forced("Ctrl+WHEEL_UP",         "trimmer-wheel-ms-up",   guard_help(function() step_ms(1) end))
+    bind_forced("Ctrl+WHEEL_DOWN",       "trimmer-wheel-ms-dn",   guard_help(function() step_ms(-1) end))
     bind_forced(opts.split_key,          "trimmer-split",         guard_help(split_at_playhead))
     bind_forced(opts.set_start_key,      "trimmer-set-start",     guard_help(function() set_active_boundary("start") end))
     bind_forced(opts.set_end_key,        "trimmer-set-end",       guard_help(function() set_active_boundary("end") end))
@@ -4352,9 +4389,13 @@ local function enable_forced_bindings()
     bind_forced(opts.join_key,           "trimmer-join-video",    guard_help(pick_and_add_video))
     bind_forced(opts.move_left_key,      "trimmer-move-left",     guard_help(function() shift_active_section(-1) end))
     bind_forced(opts.move_right_key,     "trimmer-move-right",    guard_help(function() shift_active_section(1) end))
-    bind_forced(opts.play_pause_key,     "trimmer-play-pause",    guard_help(function() mp.command("cycle pause") end))
-    bind_forced(opts.step_back_key,      "trimmer-step-back",     guard_help(function() mp.command("frame-back-step") end), { repeatable = true })
-    bind_forced(opts.step_fwd_key,       "trimmer-step-fwd",      guard_help(function() mp.command("frame-step") end), { repeatable = true })
+    bind_forced(opts.play_pause_key,     "trimmer-play-pause",    guard_help(function() state.manual_seek_lock_until = 0; mp.command("cycle pause") end))
+    bind_forced(opts.step_back_key,      "trimmer-step-back",     guard_help(function() state.manual_seek_lock_until = 0; mp.command("frame-back-step") end), { repeatable = true })
+    bind_forced(opts.step_fwd_key,       "trimmer-step-fwd",      guard_help(function() state.manual_seek_lock_until = 0; mp.command("frame-step") end), { repeatable = true })
+    bind_forced("Shift+" .. opts.step_back_key, "trimmer-step-ms-back",  guard_help(function() step_ms(-1) end), { repeatable = true })
+    bind_forced("Shift+" .. opts.step_fwd_key,  "trimmer-step-ms-fwd",   guard_help(function() step_ms(1) end), { repeatable = true })
+    bind_forced("Ctrl+" .. opts.step_back_key,  "trimmer-step-10ms-back",guard_help(function() step_ms(-10) end), { repeatable = true })
+    bind_forced("Ctrl+" .. opts.step_fwd_key,   "trimmer-step-10ms-fwd", guard_help(function() step_ms(10) end), { repeatable = true })
     bind_forced(opts.prev_section_key,   "trimmer-prev-sec",      function()
         if state.osd_picker_open then move_osd_picker_cursor(-1); return end
         if state.help_open then return end
@@ -4405,9 +4446,6 @@ local function enable_forced_bindings()
     bind_forced("TAB",                   "trimmer-help-tabnext",  function()
         if state.help_open then
             set_help_tab(state.help_tab == 1 and 2 or 1)
-        elseif not state.osd_picker_open then
-            state.action_page = (state.action_page or 1) + 1
-            schedule_render()
         end
     end)
     bind_forced("ESC",                   "trimmer-close-esc",     function()
@@ -4480,8 +4518,11 @@ end
 --------------------------------------------------------------------------------
 mp.observe_property("time-pos", "number", function(_, val)
     if val == nil then return end
-    -- Never let lagging decoder timestamps snap the playhead backward mid-drag
+    -- Never let lagging decoder timestamps snap the playhead backward mid-drag or during manual ms nudges
     if state.dragging then return end
+    if state.paused and state.manual_seek_lock_until and mp.get_time() < state.manual_seek_lock_until then
+        return
+    end
     state.time_pos = val
     if state.active then
         sync_preview_speed(val)
@@ -4491,6 +4532,9 @@ end)
 
 mp.observe_property("pause", "bool", function(_, val)
     state.paused = val or false
+    if not state.paused then
+        state.manual_seek_lock_until = 0
+    end
     if state.active then
         schedule_render()
     end
