@@ -3,6 +3,7 @@ import { Check, Copy, Download, RotateCcw } from 'lucide-react';
 import {
   DEFAULT_CONFIG,
   generateConfFile,
+  TARGET_SIZE_PRESETS,
   THEME_ORDER,
   THEME_PRESETS,
   TrimmerConfig,
@@ -23,6 +24,19 @@ export function OptionsConfigurator({
 
   const confText = useMemo(() => generateConfFile(config), [config]);
   const isVaapi = config.videoEncoder.endsWith('_vaapi');
+  const isNvenc = config.videoEncoder.endsWith('_nvenc');
+  const isQsv = config.videoEncoder.endsWith('_qsv');
+  const isAmf = config.videoEncoder.endsWith('_amf');
+  const isVt = config.videoEncoder.endsWith('_videotoolbox');
+  const qualityLabel = isNvenc
+    ? 'NVENC CQ Quality (lower = better)'
+    : isQsv
+    ? 'QSV Global Quality (lower = better)'
+    : isAmf
+    ? 'AMF CQP QP (lower = better)'
+    : isVt
+    ? 'Quality Scale Reference (lower = higher)'
+    : 'CRF Quality (lower = better)';
 
   const update = <K extends keyof TrimmerConfig>(key: K, val: TrimmerConfig[K]) => {
     onChange({ ...config, [key]: val });
@@ -142,8 +156,16 @@ export function OptionsConfigurator({
                 >
                   <option value="libx264">libx264 (CPU H.264)</option>
                   <option value="libx265">libx265 (CPU HEVC)</option>
-                  <option value="h264_vaapi">h264_vaapi (Hardware VAAPI)</option>
-                  <option value="hevc_vaapi">hevc_vaapi (Hardware HEVC VAAPI)</option>
+                  <option value="h264_nvenc">h264_nvenc (NVIDIA NVENC H.264)</option>
+                  <option value="hevc_nvenc">hevc_nvenc (NVIDIA NVENC HEVC)</option>
+                  <option value="h264_qsv">h264_qsv (Intel QuickSync H.264)</option>
+                  <option value="hevc_qsv">hevc_qsv (Intel QuickSync HEVC)</option>
+                  <option value="h264_amf">h264_amf (AMD AMF H.264)</option>
+                  <option value="hevc_amf">hevc_amf (AMD AMF HEVC)</option>
+                  <option value="h264_videotoolbox">h264_videotoolbox (Apple VideoToolbox H.264)</option>
+                  <option value="hevc_videotoolbox">hevc_videotoolbox (Apple VideoToolbox HEVC)</option>
+                  <option value="h264_vaapi">h264_vaapi (Linux Hardware VAAPI H.264)</option>
+                  <option value="hevc_vaapi">hevc_vaapi (Linux Hardware VAAPI HEVC)</option>
                 </select>
               </label>
 
@@ -161,9 +183,7 @@ export function OptionsConfigurator({
                 </label>
               ) : (
                 <label className="block space-y-1.5">
-                  <span className="text-xs text-[var(--studio-muted)]">
-                    CRF Quality (lower = better)
-                  </span>
+                  <span className="text-xs text-[var(--studio-muted)]">{qualityLabel}</span>
                   <input
                     type="number"
                     min={0}
@@ -185,9 +205,11 @@ export function OptionsConfigurator({
                     className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
                   />
                 </label>
-              ) : (
+              ) : !isAmf && !isVt ? (
                 <label className="block space-y-1.5">
-                  <span className="text-xs text-[var(--studio-muted)]">Encoder Preset</span>
+                  <span className="text-xs text-[var(--studio-muted)]">
+                    Encoder Preset {isNvenc ? '(mapped to p1–p7)' : ''}
+                  </span>
                   <select
                     value={config.videoPreset}
                     onChange={(e) => update('videoPreset', e.target.value)}
@@ -200,7 +222,49 @@ export function OptionsConfigurator({
                     <option value="slow">slow</option>
                   </select>
                 </label>
-              )}
+              ) : null}
+
+              <label className="block space-y-1.5">
+                <span className="text-xs text-[var(--studio-muted)]">
+                  Target File Size Preset ({config.sizePresetKey})
+                </span>
+                <select
+                  value={config.targetSizeMb}
+                  onChange={(e) => update('targetSizeMb', Number(e.target.value) || 0)}
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
+                >
+                  {TARGET_SIZE_PRESETS.map((mb) => (
+                    <option key={mb} value={mb}>
+                      {mb === 0
+                        ? '0 MB (Unlimited · use CRF/QP)'
+                        : mb === 8
+                        ? '8 MB (Discord Legacy Cap)'
+                        : mb === 10
+                        ? '10 MB (Discord Free Cap)'
+                        : mb === 25
+                        ? '25 MB (Discord Boost / Share)'
+                        : `${mb} MB (Target Size Cap)`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs text-[var(--studio-muted)]">
+                  Subtitle Handling ({config.subtitleKey})
+                </span>
+                <select
+                  value={config.subtitleMode}
+                  onChange={(e) =>
+                    update('subtitleMode', e.target.value as TrimmerConfig['subtitleMode'])
+                  }
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
+                >
+                  <option value="drop">drop (-sn · omit subtitles)</option>
+                  <option value="keep">keep (remux/mov_text on single lossless cut)</option>
+                  <option value="burn">burn (hardcode subtitles into Filtergraph)</option>
+                </select>
+              </label>
 
               <label className="block space-y-1.5">
                 <span className="text-xs text-[var(--studio-muted)]">
@@ -219,7 +283,9 @@ export function OptionsConfigurator({
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-[var(--studio-muted)]">Export Mode</span>
+                <span className="text-xs text-[var(--studio-muted)]">
+                  Export Mode ({config.exportModeKey})
+                </span>
                 <select
                   value={config.exportMode}
                   onChange={(e) =>
@@ -381,7 +447,35 @@ export function OptionsConfigurator({
               </label>
             </div>
 
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label className="block space-y-1.5">
+                <span className="text-xs text-[var(--studio-muted)]">
+                  OSD Dock Position ({config.osdPosKey} or drag header)
+                </span>
+                <select
+                  value={config.osdPosition}
+                  onChange={(e) =>
+                    update('osdPosition', e.target.value as TrimmerConfig['osdPosition'])
+                  }
+                  className="w-full rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-2 font-mono text-xs text-[var(--studio-text)] focus:border-[var(--studio-accent)] focus:outline-none"
+                >
+                  <option value="bottom">bottom (default)</option>
+                  <option value="top">top</option>
+                </select>
+              </label>
+            </div>
+
             <div className="flex flex-wrap items-center gap-6 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.rippleMode}
+                  onChange={(e) => update('rippleMode', e.target.checked)}
+                  className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
+                />
+                Ripple edit mode ({config.rippleKey} — collapse gaps instead of keeping CUT segments)
+              </label>
+
               <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
                 <input
                   type="checkbox"
@@ -409,7 +503,7 @@ export function OptionsConfigurator({
                   onChange={(e) => update('avoidVideoOverlap', e.target.checked)}
                   className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
                 />
-                Shrink video above OSD dock so they never overlap
+                Shrink video away from OSD dock so they never overlap
               </label>
 
               <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
@@ -443,6 +537,12 @@ export function OptionsConfigurator({
                   ['helpKey', 'Help'],
                   ['themeKey', 'Theme'],
                   ['avoidOverlapKey', 'No Overlap'],
+                  ['rippleKey', 'Ripple'],
+                  ['exportModeKey', 'Export Mode'],
+                  ['osdPosKey', 'Dock Top/Bot'],
+                  ['sizePresetKey', 'Size Cap'],
+                  ['subtitleKey', 'Subtitles'],
+                  ['saveConfKey', 'Save Conf'],
                 ] as const
               ).map(([field, label]) => (
                 <label key={field} className="block space-y-1.5">

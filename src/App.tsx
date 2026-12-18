@@ -148,6 +148,7 @@ export default function App() {
             config={config}
             onSelectTheme={setTheme}
             onCycleTheme={cycleTheme}
+            onUpdateConfig={setConfig}
           />
         )}
         {activeTab === 'source' && (

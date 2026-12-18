@@ -8,8 +8,10 @@ import {
   formatSpeed,
   formatTime,
   formatTimeShort,
+  generateConfFile,
   getTimelineSlots,
   Section,
+  TARGET_SIZE_PRESETS,
   THEME_ORDER,
   THEME_PRESETS,
   ThemeId,
@@ -22,6 +24,7 @@ interface MpvSimulatorProps {
   config: TrimmerConfig;
   onSelectTheme: (theme: ThemeId) => void;
   onCycleTheme: () => void;
+  onUpdateConfig: React.Dispatch<React.SetStateAction<TrimmerConfig>>;
 }
 
 const DEFAULT_DURATION = 60.0;
@@ -87,6 +90,13 @@ type DragState =
   | null
   | { kind: 'scrub' }
   | {
+      kind: 'movePanel';
+      startX: number;
+      startY: number;
+      origOx: number;
+      origOy: number;
+    }
+  | {
       kind: 'start';
       secIdx: number;
       linkedIdx: number | null;
@@ -119,6 +129,12 @@ type DragState =
       ghostW: number;
     };
 
+interface UndoSnapshot {
+  sections: Section[];
+  activeIdx: number;
+  nextId: number;
+}
+
 interface ExportBadgeState {
   status: 'running' | 'success' | 'error';
   mode: string;
@@ -148,6 +164,45 @@ function truncateEllipsisPx(str: string, maxPx: number, fontSize: number): strin
   if (chars.length <= maxChars) return str;
   const keep = Math.max(1, maxChars - 1);
   return chars.slice(0, keep).join('') + '…';
+}
+
+function formatZoomTick(sec: number, visDur: number): string {
+  const s = Math.max(0, sec || 0);
+  if (visDur < 6) {
+    return formatTime(s, true);
+  }
+  if (visDur < 30) {
+    return formatTime(s, false);
+  }
+  return formatTimeShort(s);
+}
+
+function matchesKeyBinding(e: KeyboardEvent, bindingStr: string): boolean {
+  const b = (bindingStr || '').trim().toLowerCase();
+  if (!b) return false;
+  const parts = b.split('+').map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) return false;
+  let mainK = parts[parts.length - 1];
+  if (mainK === 'del') mainK = 'delete';
+  if (mainK === 'space') mainK = ' ';
+  const needCtrl = parts.includes('ctrl');
+  const needAlt = parts.includes('alt');
+  const needShift = parts.includes('shift');
+  return (
+    e.key.toLowerCase() === mainK &&
+    e.ctrlKey === needCtrl &&
+    e.altKey === needAlt &&
+    (needShift ? e.shiftKey : !e.shiftKey)
+  );
+}
+
+function sectionsSignature(secs: Section[]): string {
+  return secs
+    .map(
+      (s) =>
+        `${s.id}:${s.srcIdx ?? 1}:${s.startTime.toFixed(4)}-${s.endTime.toFixed(4)}:${s.speed.toFixed(3)}:${s.excluded ? 1 : 0}`
+    )
+    .join('|');
 }
 
 interface ResponsiveLayout {
@@ -240,7 +295,9 @@ function computeResponsiveLayout(
   ow: number,
   oh: number,
   userScaleRaw: number,
-  hasStatus = false
+  hasStatus = false,
+  osdPosition: 'bottom' | 'top' = 'bottom',
+  osdOffset: { x: number; y: number } = { x: 0, y: 0 }
 ): ResponsiveLayout {
   const userScale = clamp(userScaleRaw || 1.0, 0.5, 2.5);
   const refScale = Math.min(ow / 1280, oh / 720);
@@ -277,11 +334,16 @@ function computeResponsiveLayout(
   const { s, hActions, panelH } = cur;
   let panelW = Math.min(cw - s.marginX * 2, 1220);
   if (panelW < 240) panelW = Math.max(200, cw - 8);
-  const panelX = Math.floor((cw - panelW) / 2);
 
   const statusRowH = hasStatus ? s.btnH + s.gap : 0;
   const dockH = panelH + statusRowH;
-  const panelY = Math.max(s.marginY, ch - dockH - s.marginY);
+  const baseX = Math.floor((cw - panelW) / 2);
+  const baseY =
+    osdPosition === 'top'
+      ? s.marginY
+      : Math.max(s.marginY, ch - dockH - s.marginY);
+  const panelX = clamp(Math.round(baseX + osdOffset.x), 4, Math.max(4, cw - panelW - 4));
+  const panelY = clamp(Math.round(baseY + osdOffset.y), 4, Math.max(4, ch - dockH - 4));
 
   const gap = s.gap;
   const cols = s.cols;
@@ -359,6 +421,7 @@ export function MpvSimulator({
   config,
   onSelectTheme,
   onCycleTheme,
+  onUpdateConfig,
 }: MpvSimulatorProps) {
   const palette = THEME_PRESETS[config.theme] ?? THEME_PRESETS.amber;
   const [winPresetId, setWinPresetId] = useState<string>('hd');
@@ -398,16 +461,30 @@ export function MpvSimulator({
   const [loopActive, setLoopActive] = useState(false);
   const [muteAudio, setMuteAudio] = useState(false);
   const [selectedAid, setSelectedAid] = useState<number>(1);
+  const [osdOffset, setOsdOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [tlZoom, setTlZoom] = useState<number>(1.0);
+  const [tlViewStart, setTlViewStart] = useState<number>(0);
+
+  const undoStackRef = useRef<UndoSnapshot[]>([]);
+  const redoStackRef = useRef<UndoSnapshot[]>([]);
+  const preDragSnapRef = useRef<UndoSnapshot | null>(null);
+  const preDragSigRef = useRef<string | null>(null);
 
   useEffect(() => {
     setAvoidOverlap(config.avoidVideoOverlap);
   }, [config.avoidVideoOverlap]);
+
+  useEffect(() => {
+    setOsdOffset({ x: 0, y: 0 });
+  }, [config.osdPosition]);
 
   const [hoverOsd, setHoverOsd] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState<DragState>(null);
   const dragRef = useRef<DragState>(null);
   const sectionsRef = useRef<Section[]>(sections);
   sectionsRef.current = sections;
+  const activeIdxRef = useRef<number>(activeIdx);
+  activeIdxRef.current = activeIdx;
   const updateDragging = useCallback((next: DragState) => {
     dragRef.current = next;
     setDragging(next);
@@ -440,8 +517,16 @@ export function MpvSimulator({
   const multiClips = sources.length > 1;
 
   const L = useMemo(
-    () => computeResponsiveLayout(winPreset.w, winPreset.h, config.uiScale, !!exportBadge),
-    [winPreset.w, winPreset.h, config.uiScale, exportBadge]
+    () =>
+      computeResponsiveLayout(
+        winPreset.w,
+        winPreset.h,
+        config.uiScale,
+        !!exportBadge,
+        config.osdPosition,
+        osdOffset
+      ),
+    [winPreset.w, winPreset.h, config.uiScale, exportBadge, config.osdPosition, osdOffset]
   );
 
   const safeActiveIdx = clamp(activeIdx, 0, Math.max(0, sections.length - 1));
@@ -473,15 +558,106 @@ export function MpvSimulator({
     [sections, filename, sources, activeSrcIdx, muteAudio, selectedAid, config]
   );
 
+  const getViewWindow = useCallback(
+    (total = dispDur) => {
+      const dur = Math.max(0, total || 0);
+      if (dur <= 0) return { vs: 0, ve: 0, visDur: 0 };
+      const zoom = clamp(tlZoom || 1.0, 1.0, 64.0);
+      const visDur = Math.max(0.05, dur / zoom);
+      const maxStart = Math.max(0, dur - visDur);
+      const vs = clamp(tlViewStart || 0, 0, maxStart);
+      return { vs, ve: vs + visDur, visDur };
+    },
+    [dispDur, tlZoom, tlViewStart]
+  );
+
   const timeToX = useCallback(
-    (tlT: number, total = dispDur) => L.trackX + clamp(total > 0 ? tlT / total : 0, 0, 1) * L.trackW,
-    [L.trackX, L.trackW, dispDur]
+    (tlT: number, total = dispDur, allowUnclamped = false) => {
+      const { vs, visDur } = getViewWindow(total);
+      if (visDur <= 0) return L.trackX;
+      const frac = (tlT - vs) / visDur;
+      const c = allowUnclamped ? frac : clamp(frac, 0, 1);
+      return L.trackX + c * L.trackW;
+    },
+    [L.trackX, L.trackW, dispDur, getViewWindow]
   );
 
   const xToTime = useCallback(
-    (x: number, total = dispDur) => clamp((x - L.trackX) / L.trackW, 0, 1) * total,
-    [L.trackX, L.trackW, dispDur]
+    (x: number, total = dispDur) => {
+      const { vs, visDur } = getViewWindow(total);
+      return vs + clamp((x - L.trackX) / L.trackW, 0, 1) * visDur;
+    },
+    [L.trackX, L.trackW, dispDur, getViewWindow]
   );
+
+  const showStatusToast = useCallback(
+    (mode: string, message: string, outPath = '', status: ExportBadgeState['status'] = 'success', ms = 2600) => {
+      if (dismissTimerRef.current) window.clearTimeout(dismissTimerRef.current);
+      setExportBadge({ status, mode, outPath, elapsed: 0, message });
+      dismissTimerRef.current = window.setTimeout(() => setExportBadge(null), ms);
+    },
+    []
+  );
+
+  const makeUndoSnapshot = useCallback(
+    (): UndoSnapshot => ({
+      sections: sectionsRef.current.map((s) => ({ ...s })),
+      activeIdx: clamp(activeIdxRef.current, 0, Math.max(0, sectionsRef.current.length - 1)),
+      nextId: nextIdRef.current,
+    }),
+    []
+  );
+
+  const pushUndoSnapshot = useCallback((snap?: UndoSnapshot) => {
+    const s = snap ?? makeUndoSnapshot();
+    undoStackRef.current.push(s);
+    if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+    redoStackRef.current = [];
+  }, [makeUndoSnapshot]);
+
+  const undoHistory = useCallback(() => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) {
+      showStatusToast('Undo', 'Nothing to undo', '', 'error', 1800);
+      return;
+    }
+    redoStackRef.current.push(makeUndoSnapshot());
+    if (redoStackRef.current.length > 50) redoStackRef.current.shift();
+    const cloned = prev.sections.map((s) => ({ ...s }));
+    sectionsRef.current = cloned;
+    setSections(cloned);
+    nextIdRef.current = Math.max(nextIdRef.current, prev.nextId);
+    const nextIdx = clamp(prev.activeIdx, 0, Math.max(0, cloned.length - 1));
+    setActiveIdx(nextIdx);
+    const act = cloned[nextIdx];
+    if (act) {
+      setActiveSrcIdx(act.srcIdx ?? 1);
+      setTimePos(clamp(act.startTime, 0, (sources[(act.srcIdx ?? 1) - 1] ?? currentSource).duration));
+    }
+    showStatusToast('Undo', `Undo (${undoStackRef.current.length} left)`, '', 'success', 1800);
+  }, [makeUndoSnapshot, showStatusToast, sources, currentSource]);
+
+  const redoHistory = useCallback(() => {
+    const nxt = redoStackRef.current.pop();
+    if (!nxt) {
+      showStatusToast('Redo', 'Nothing to redo', '', 'error', 1800);
+      return;
+    }
+    undoStackRef.current.push(makeUndoSnapshot());
+    if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+    const cloned = nxt.sections.map((s) => ({ ...s }));
+    sectionsRef.current = cloned;
+    setSections(cloned);
+    nextIdRef.current = Math.max(nextIdRef.current, nxt.nextId);
+    const nextIdx = clamp(nxt.activeIdx, 0, Math.max(0, cloned.length - 1));
+    setActiveIdx(nextIdx);
+    const act = cloned[nextIdx];
+    if (act) {
+      setActiveSrcIdx(act.srcIdx ?? 1);
+      setTimePos(clamp(act.startTime, 0, (sources[(act.srcIdx ?? 1) - 1] ?? currentSource).duration));
+    }
+    showStatusToast('Redo', `Redo (${redoStackRef.current.length} left)`, '', 'success', 1800);
+  }, [makeUndoSnapshot, showStatusToast, sources, currentSource]);
 
   const timelineToSource = useCallback(
     (tlT: number): { idx: number; sec: Section; srcIdx: number; srcTime: number } | null => {
@@ -549,10 +725,55 @@ export function MpvSimulator({
     [sections, activeSrcIdx]
   );
 
+  const ensurePlayheadInView = useCallback(
+    (tlT: number) => {
+      if (tlZoom <= 1.01 || dispDur <= 0) return;
+      const { vs, ve, visDur } = getViewWindow(dispDur);
+      const pad = visDur * 0.1;
+      if (tlT < vs + pad * 0.25) {
+        setTlViewStart(clamp(tlT - pad, 0, Math.max(0, dispDur - visDur)));
+      } else if (tlT > ve - pad * 0.25) {
+        setTlViewStart(clamp(tlT - visDur + pad, 0, Math.max(0, dispDur - visDur)));
+      }
+    },
+    [tlZoom, dispDur, getViewWindow]
+  );
+
+  const zoomTimeline = useCallback(
+    (factor: number, anchorX?: number) => {
+      if (dispDur <= 0) return;
+      const { vs, visDur } = getViewWindow(dispDur);
+      const frac =
+        anchorX !== undefined && L.trackW > 0
+          ? clamp((anchorX - L.trackX) / L.trackW, 0, 1)
+          : clamp((sourceToTimeline(timePos, safeActiveIdx) - vs) / Math.max(0.001, visDur), 0, 1);
+      const anchorT = vs + frac * visDur;
+      const nextZoom = clamp((tlZoom || 1.0) * factor, 1.0, 64.0);
+      const resolvedZoom = nextZoom < 1.04 ? 1.0 : nextZoom;
+      const newVis = Math.max(0.05, dispDur / resolvedZoom);
+      const nextStart =
+        resolvedZoom <= 1.0
+          ? 0
+          : clamp(anchorT - frac * newVis, 0, Math.max(0, dispDur - newVis));
+      setTlZoom(resolvedZoom);
+      setTlViewStart(nextStart);
+    },
+    [dispDur, getViewWindow, L.trackW, L.trackX, sourceToTimeline, timePos, safeActiveIdx, tlZoom]
+  );
+
+  const resetTimelineZoom = useCallback(() => {
+    setTlZoom(1.0);
+    setTlViewStart(0);
+    showStatusToast('Zoom', 'Timeline zoom: 1.0x', '', 'success', 1500);
+  }, [showStatusToast]);
+
   const seekTo = useCallback(
     (t: number, targetSrcIdx = activeSrcIdx) => {
       const srcObj = sources[targetSrcIdx - 1] ?? currentSource;
       const clamped = clamp(t, 0, srcObj.duration);
+      if (tlZoom > 1.01) {
+        ensurePlayheadInView(sourceToTimeline(clamped, safeActiveIdx));
+      }
       if (targetSrcIdx !== activeSrcIdx) {
         pendingVideoSeekRef.current = clamped;
         setActiveSrcIdx(targetSrcIdx);
@@ -564,8 +785,14 @@ export function MpvSimulator({
         videoRef.current.currentTime = clamped;
       }
     },
-    [activeSrcIdx, sources, currentSource]
+    [activeSrcIdx, sources, currentSource, tlZoom, ensurePlayheadInView, sourceToTimeline, safeActiveIdx]
   );
+
+  useEffect(() => {
+    if (tlZoom > 1.01 && !dragging && !paused) {
+      ensurePlayheadInView(sourceToTimeline(timePos, safeActiveIdx));
+    }
+  }, [timePos, tlZoom, dragging, paused, ensurePlayheadInView, sourceToTimeline, safeActiveIdx]);
 
   // Sync seek position whenever <video> element mounts for a newly switched source
   useEffect(() => {
@@ -804,6 +1031,7 @@ export function MpvSimulator({
 
   const resetSections = useCallback(
     (dur = primarySource.duration) => {
+      pushUndoSnapshot();
       setSources((prev) => {
         prev.slice(1).forEach((s) => {
           if (s.url) URL.revokeObjectURL(s.url);
@@ -816,39 +1044,41 @@ export function MpvSimulator({
       setActiveSrcIdx(1);
       setTimePos(0);
       setLoopActive(false);
+      setTlZoom(1.0);
+      setTlViewStart(0);
     },
-    [primarySource.duration]
+    [primarySource.duration, pushUndoSnapshot]
   );
 
-  const moveSection = useCallback((fromIdx: number, toIdx: number) => {
+  const moveSection = useCallback((fromIdx: number, toIdx: number, recordUndo = true) => {
+    const curLen = sectionsRef.current.length;
+    if (curLen <= 1) return;
+    const from = clamp(fromIdx, 0, curLen - 1);
+    const to = clamp(toIdx, 0, curLen - 1);
+    if (from === to) return;
+    if (recordUndo) pushUndoSnapshot();
     setSections((prev) => {
-      if (prev.length <= 1) return prev;
-      const from = clamp(fromIdx, 0, prev.length - 1);
-      const to = clamp(toIdx, 0, prev.length - 1);
-      if (from === to) return prev;
       const next = [...prev];
       const [item] = next.splice(from, 1);
       next.splice(to, 0, item);
       return next;
     });
-    setActiveIdx((prev) => {
-      const clampedTo = clamp(toIdx, 0, Math.max(0, sections.length - 1));
-      return fromIdx === prev ? clampedTo : clampedTo;
-    });
-  }, [sections.length]);
+    setActiveIdx(to);
+  }, [pushUndoSnapshot]);
 
   const shiftActiveSection = useCallback(
     (delta: number) => {
       if (sections.length <= 1) return;
       const nextIdx = clamp(safeActiveIdx + delta, 0, sections.length - 1);
       if (nextIdx !== safeActiveIdx) {
-        moveSection(safeActiveIdx, nextIdx);
+        moveSection(safeActiveIdx, nextIdx, true);
       }
     },
     [sections.length, safeActiveIdx, moveSection]
   );
 
   const addDemoClip = useCallback(() => {
+    pushUndoSnapshot();
     const sample = DEMO_EXTRA_CLIPS[(sources.length - 1) % DEMO_EXTRA_CLIPS.length];
     const newId = sources.length + 1;
     const newSource: VideoSource = {
@@ -878,19 +1108,18 @@ export function MpvSimulator({
     });
     setActiveSrcIdx(newId);
     setTimePos(0);
-    if (dismissTimerRef.current) window.clearTimeout(dismissTimerRef.current);
-    setExportBadge({
-      status: 'success',
-      mode: 'Combine',
-      outPath: `Added V${newId}: ${sample.filename} (${sample.width}×${sample.height})`,
-      elapsed: 0,
-      message: `Combined Clip #${newId} appended to timeline`,
-    });
-    dismissTimerRef.current = window.setTimeout(() => setExportBadge(null), 3200);
-  }, [sources.length]);
+    showStatusToast(
+      'Combine',
+      `Combined Clip #${newId} appended to timeline`,
+      `Added V${newId}: ${sample.filename} (${sample.width}×${sample.height})`,
+      'success',
+      3200
+    );
+  }, [sources.length, pushUndoSnapshot, showStatusToast]);
 
   const removeCombinedSource = useCallback((srcId: number) => {
     if (srcId <= 1) return;
+    pushUndoSnapshot();
     setSources((prev) => {
       const target = prev.find((s) => s.id === srcId);
       if (target?.url) URL.revokeObjectURL(target.url);
@@ -913,7 +1142,7 @@ export function MpvSimulator({
       setTimePos(0);
       return reindexed;
     });
-  }, []);
+  }, [pushUndoSnapshot]);
 
   const splitAtPlayhead = useCallback(() => {
     const srcKfs = currentSource.keyframes;
@@ -938,6 +1167,7 @@ export function MpvSimulator({
     const sec = sections[idx];
     if (t - sec.startTime < MIN_SEC_DUR || sec.endTime - t < MIN_SEC_DUR) return;
 
+    pushUndoSnapshot();
     const right: Section = {
       id: nextIdRef.current++,
       srcIdx: sec.srcIdx ?? activeSrcIdx,
@@ -951,25 +1181,125 @@ export function MpvSimulator({
     next.splice(idx + 1, 0, right);
     setSections(next);
     setActiveIdx(idx + 1);
-  }, [timePos, currentSource.keyframes, snapKeyframes, config.snapThresholdSec, sections, safeActiveIdx, activeSrcIdx]);
+  }, [timePos, currentSource.keyframes, snapKeyframes, config.snapThresholdSec, sections, safeActiveIdx, activeSrcIdx, pushUndoSnapshot]);
+
+  const rippleDeleteActive = useCallback(() => {
+    const cur = sectionsRef.current;
+    if (cur.length <= 1) {
+      pushUndoSnapshot();
+      setSections((prev) =>
+        prev.map((s, i) => (i === safeActiveIdx ? { ...s, excluded: !s.excluded } : s))
+      );
+      return;
+    }
+    pushUndoSnapshot();
+    const next = cur.filter((_, i) => i !== safeActiveIdx);
+    const nextIdx = clamp(safeActiveIdx, 0, Math.max(0, next.length - 1));
+    sectionsRef.current = next;
+    setSections(next);
+    setActiveIdx(nextIdx);
+    const act = next[nextIdx];
+    if (act) seekTo(act.startTime, act.srcIdx ?? 1);
+    showStatusToast('Ripple', `Ripple-deleted section (${next.length} left)`, '', 'success', 1800);
+  }, [safeActiveIdx, pushUndoSnapshot, seekTo, showStatusToast]);
 
   const toggleExcludeActive = useCallback(() => {
+    if (config.rippleMode && sectionsRef.current.length > 1) {
+      rippleDeleteActive();
+      return;
+    }
+    pushUndoSnapshot();
     setSections((prev) =>
       prev.map((s, i) => (i === safeActiveIdx ? { ...s, excluded: !s.excluded } : s))
     );
-  }, [safeActiveIdx]);
+  }, [config.rippleMode, rippleDeleteActive, pushUndoSnapshot, safeActiveIdx]);
 
   const setActiveSpeed = useCallback(
     (spd: number) => {
       const lo = Math.min(config.minSpeed, config.maxSpeed);
       const hi = Math.max(config.minSpeed, config.maxSpeed);
       const clamped = clamp(Math.round(spd * 100) / 100, lo, hi);
+      if (activeSection && Math.abs(activeSection.speed - clamped) > 0.001) {
+        pushUndoSnapshot();
+      }
       setSections((prev) =>
         prev.map((s, i) => (i === safeActiveIdx ? { ...s, speed: clamped } : s))
       );
     },
-    [safeActiveIdx, config.minSpeed, config.maxSpeed]
+    [safeActiveIdx, config.minSpeed, config.maxSpeed, activeSection, pushUndoSnapshot]
   );
+
+  const toggleRippleMode = useCallback(() => {
+    onUpdateConfig((prev) => {
+      const nextVal = !prev.rippleMode;
+      showStatusToast(
+        'Ripple',
+        `Ripple Edit: ${nextVal ? 'ON (removes gaps)' : 'OFF (keeps CUT blocks)'}`,
+        '',
+        'success',
+        2000
+      );
+      return { ...prev, rippleMode: nextVal };
+    });
+  }, [onUpdateConfig, showStatusToast]);
+
+  const cycleExportMode = useCallback(() => {
+    const order: Array<TrimmerConfig['exportMode']> = ['auto', 'copy', 'reencode'];
+    onUpdateConfig((prev) => {
+      const idx = order.indexOf(prev.exportMode);
+      const nextMode = order[(idx + 1) % order.length];
+      showStatusToast('Export Mode', `Export mode: ${nextMode}`, '', 'success', 1900);
+      return { ...prev, exportMode: nextMode };
+    });
+  }, [onUpdateConfig, showStatusToast]);
+
+  const toggleOsdPosition = useCallback(() => {
+    setOsdOffset({ x: 0, y: 0 });
+    onUpdateConfig((prev) => {
+      const nextPos = prev.osdPosition === 'bottom' ? 'top' : 'bottom';
+      showStatusToast('OSD Dock', `OSD docked: ${nextPos.toUpperCase()}`, '', 'success', 1800);
+      return { ...prev, osdPosition: nextPos };
+    });
+  }, [onUpdateConfig, showStatusToast]);
+
+  const cycleTargetSizePreset = useCallback(() => {
+    onUpdateConfig((prev) => {
+      const idx = TARGET_SIZE_PRESETS.indexOf(
+        prev.targetSizeMb as (typeof TARGET_SIZE_PRESETS)[number]
+      );
+      const nextSize = TARGET_SIZE_PRESETS[(idx + 1) % TARGET_SIZE_PRESETS.length];
+      showStatusToast(
+        'Size Cap',
+        nextSize > 0 ? `Target Size Cap: ${nextSize} MB` : 'Target Size Cap: Off (CRF/QP)',
+        '',
+        'success',
+        2000
+      );
+      return { ...prev, targetSizeMb: nextSize };
+    });
+  }, [onUpdateConfig, showStatusToast]);
+
+  const cycleSubtitleMode = useCallback(() => {
+    const order: Array<TrimmerConfig['subtitleMode']> = ['drop', 'keep', 'burn'];
+    onUpdateConfig((prev) => {
+      const idx = order.indexOf(prev.subtitleMode);
+      const nextSub = order[(idx + 1) % order.length];
+      showStatusToast('Subtitles', `Subtitles: ${nextSub.toUpperCase()}`, '', 'success', 1900);
+      return { ...prev, subtitleMode: nextSub };
+    });
+  }, [onUpdateConfig, showStatusToast]);
+
+  const saveConfDownload = useCallback(() => {
+    const text = generateConfFile(config) + '\n';
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'trimmer.conf';
+    a.click();
+    URL.revokeObjectURL(url);
+    showStatusToast('Config', 'Saved settings to trimmer.conf', 'script-opts/trimmer.conf', 'success', 2600);
+  }, [config, showStatusToast]);
 
   const openSpeedInput = useCallback(() => {
     if (!activeSection) return;
@@ -1028,6 +1358,8 @@ export function MpvSimulator({
       let nextActiveIdx = safeActiveIdx;
 
       const cur = sectionsRef.current;
+      const snapUndo = makeUndoSnapshot();
+      const beforeSig = sectionsSignature(cur);
       const next = cur.map((s) => ({ ...s }));
       const sec = next[safeActiveIdx];
       if (!sec) return;
@@ -1052,7 +1384,21 @@ export function MpvSimulator({
           (nextSec.srcIdx ?? 1) === srcIdx &&
           Math.abs(nextSec.startTime - sec.endTime) < 0.0005;
 
-        if (sec.excluded && sameNext && !nextSec.excluded) {
+        if (config.rippleMode && !sec.excluded) {
+          if (samePrev && prevSec.excluded) {
+            const val = clamp(t, prevSec.startTime, sec.endTime - MIN_SEC_DUR);
+            if (val <= prevSec.startTime + MIN_SEC_DUR) {
+              sec.startTime = prevSec.startTime;
+              next.splice(safeActiveIdx - 1, 1);
+              nextActiveIdx = Math.max(0, safeActiveIdx - 1);
+            } else {
+              prevSec.endTime = val;
+              sec.startTime = val;
+            }
+          } else {
+            sec.startTime = clamp(t, 0, sec.endTime - MIN_SEC_DUR);
+          }
+        } else if (sec.excluded && sameNext && !nextSec.excluded) {
           const val = clamp(t, sec.startTime, nextSec.endTime - MIN_SEC_DUR);
           if (val <= sec.startTime + MIN_SEC_DUR) {
             nextSec.startTime = sec.startTime;
@@ -1107,7 +1453,20 @@ export function MpvSimulator({
           (nextSec.srcIdx ?? 1) === srcIdx &&
           Math.abs(nextSec.startTime - sec.endTime) < 0.0005;
 
-        if (sec.excluded && samePrev && !prevSec.excluded) {
+        if (config.rippleMode && !sec.excluded) {
+          if (sameNext && nextSec.excluded) {
+            const val = clamp(t, sec.startTime + MIN_SEC_DUR, nextSec.endTime);
+            if (val >= nextSec.endTime - MIN_SEC_DUR) {
+              sec.endTime = nextSec.endTime;
+              next.splice(safeActiveIdx + 1, 1);
+            } else {
+              nextSec.startTime = val;
+              sec.endTime = val;
+            }
+          } else {
+            sec.endTime = clamp(t, sec.startTime + MIN_SEC_DUR, srcObj.duration);
+          }
+        } else if (sec.excluded && samePrev && !prevSec.excluded) {
           const val = clamp(t, prevSec.startTime + MIN_SEC_DUR, sec.endTime);
           if (val >= sec.endTime - MIN_SEC_DUR) {
             prevSec.endTime = sec.endTime;
@@ -1150,13 +1509,16 @@ export function MpvSimulator({
         }
       }
 
+      if (sectionsSignature(next) !== beforeSig) {
+        pushUndoSnapshot(snapUndo);
+      }
       sectionsRef.current = next;
       setSections(next);
       if (nextActiveIdx !== safeActiveIdx) {
         setActiveIdx(nextActiveIdx);
       }
     },
-    [safeActiveIdx, activeSrcIdx, sources, currentSource, timePos, snapKeyframes, config.snapThresholdSec, seekTo]
+    [safeActiveIdx, activeSrcIdx, sources, currentSource, timePos, snapKeyframes, config.snapThresholdSec, config.rippleMode, seekTo, makeUndoSnapshot, pushUndoSnapshot]
   );
 
   const cycleAudioTrack = useCallback(() => {
@@ -1244,17 +1606,7 @@ export function MpvSimulator({
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
-      const parts = config.toggleKey.toLowerCase().split('+').map((s) => s.trim());
-      const mainKey = parts[parts.length - 1] || 't';
-      const needCtrl = parts.includes('ctrl');
-      const needAlt = parts.includes('alt');
-      const needShift = parts.includes('shift');
-      if (
-        e.key.toLowerCase() === mainKey &&
-        e.ctrlKey === needCtrl &&
-        e.altKey === needAlt &&
-        (needShift ? e.shiftKey : true)
-      ) {
+      if (matchesKeyBinding(e, config.toggleKey)) {
         e.preventDefault();
         setEditorActive((v) => {
           if (v) setHelpOpen(false);
@@ -1265,17 +1617,7 @@ export function MpvSimulator({
 
       if (!editorActive) return;
 
-      if (e.key.toLowerCase() === config.themeKey.toLowerCase()) {
-        e.preventDefault();
-        onCycleTheme();
-        return;
-      }
-
-      if (
-        e.key.toLowerCase() === config.helpKey.toLowerCase() ||
-        e.key === '?' ||
-        e.key === 'F1'
-      ) {
+      if (matchesKeyBinding(e, config.helpKey) || e.key === '?' || e.key === 'F1') {
         e.preventDefault();
         setHelpOpen((v) => !v);
         return;
@@ -1301,10 +1643,32 @@ export function MpvSimulator({
         } else if (e.key === 'Tab') {
           e.preventDefault();
           setHelpTab((t) => (t === 1 ? 2 : 1));
+        } else if (matchesKeyBinding(e, config.themeKey)) {
+          e.preventDefault();
+          onCycleTheme();
         }
         return;
       }
 
+      // Modifier-bound shortcuts first
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        undoHistory();
+        return;
+      }
+      if (
+        ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        e.preventDefault();
+        redoHistory();
+        return;
+      }
+      if (matchesKeyBinding(e, config.saveConfKey)) {
+        e.preventDefault();
+        saveConfDownload();
+        return;
+      }
       if (e.altKey && e.key === 'ArrowLeft') {
         e.preventDefault();
         shiftActiveSection(-1);
@@ -1315,18 +1679,45 @@ export function MpvSimulator({
         shiftActiveSection(1);
         return;
       }
+      if (e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        rippleDeleteActive();
+        return;
+      }
 
-      if (e.key.toLowerCase() === config.joinKey.toLowerCase()) {
+      // Configurable plain/modifier hotkeys
+      if (matchesKeyBinding(e, config.themeKey)) {
+        e.preventDefault();
+        onCycleTheme();
+      } else if (matchesKeyBinding(e, config.avoidOverlapKey)) {
+        e.preventDefault();
+        setAvoidOverlap((v) => !v);
+      } else if (matchesKeyBinding(e, config.osdPosKey)) {
+        e.preventDefault();
+        toggleOsdPosition();
+      } else if (matchesKeyBinding(e, config.rippleKey)) {
+        e.preventDefault();
+        toggleRippleMode();
+      } else if (matchesKeyBinding(e, config.exportModeKey)) {
+        e.preventDefault();
+        cycleExportMode();
+      } else if (matchesKeyBinding(e, config.sizePresetKey)) {
+        e.preventDefault();
+        cycleTargetSizePreset();
+      } else if (matchesKeyBinding(e, config.subtitleKey)) {
+        e.preventDefault();
+        cycleSubtitleMode();
+      } else if (matchesKeyBinding(e, config.joinKey)) {
         e.preventDefault();
         if (hasAnyLocalVideo) {
           combineInputRef.current?.click();
         } else {
           addDemoClip();
         }
-      } else if (e.key.toLowerCase() === config.speedKey.toLowerCase()) {
+      } else if (matchesKeyBinding(e, config.speedKey)) {
         e.preventDefault();
         openSpeedInput();
-      } else if (e.key.toLowerCase() === config.splitKey.toLowerCase()) {
+      } else if (matchesKeyBinding(e, config.splitKey)) {
         e.preventDefault();
         splitAtPlayhead();
       } else if (e.key === config.setStartKey) {
@@ -1338,6 +1729,15 @@ export function MpvSimulator({
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         toggleExcludeActive();
+      } else if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        zoomTimeline(1.5);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        zoomTimeline(1 / 1.5);
+      } else if (e.key === '0' && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        resetTimelineZoom();
       } else if (e.code === 'Space') {
         e.preventDefault();
         setPaused((p) => !p);
@@ -1375,27 +1775,12 @@ export function MpvSimulator({
       } else if (e.key.toLowerCase() === 'a') {
         e.preventDefault();
         cycleAudioTrack();
-      } else if (e.key.toLowerCase() === config.previewExportKey.toLowerCase()) {
+      } else if (matchesKeyBinding(e, config.previewExportKey)) {
         e.preventDefault();
         previewLastExport();
-      } else {
-        const b = config.avoidOverlapKey.trim().toLowerCase();
-        if (b) {
-          const parts = b.split('+').map((s) => s.trim()).filter(Boolean);
-          const mainK = parts[parts.length - 1];
-          const needCtrl = parts.includes('ctrl');
-          const needAlt = parts.includes('alt');
-          const needShift = parts.includes('shift');
-          if (
-            e.key.toLowerCase() === mainK &&
-            e.ctrlKey === needCtrl &&
-            e.altKey === needAlt &&
-            (!needShift || e.shiftKey)
-          ) {
-            e.preventDefault();
-            setAvoidOverlap((v) => !v);
-          }
-        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        runSimulatedExport();
       }
     };
 
@@ -1404,15 +1789,7 @@ export function MpvSimulator({
   }, [
     editorActive,
     helpOpen,
-    config.toggleKey,
-    config.themeKey,
-    config.helpKey,
-    config.joinKey,
-    config.splitKey,
-    config.setStartKey,
-    config.setEndKey,
-    config.previewExportKey,
-    config.avoidOverlapKey,
+    config,
     onCycleTheme,
     hasAnyLocalVideo,
     addDemoClip,
@@ -1420,6 +1797,19 @@ export function MpvSimulator({
     splitAtPlayhead,
     setActiveBoundary,
     toggleExcludeActive,
+    rippleDeleteActive,
+    undoHistory,
+    redoHistory,
+    saveConfDownload,
+    toggleOsdPosition,
+    toggleRippleMode,
+    cycleExportMode,
+    cycleTargetSizePreset,
+    cycleSubtitleMode,
+    openSpeedInput,
+    zoomTimeline,
+    resetTimelineZoom,
+    runSimulatedExport,
     seekTo,
     timePos,
     safeActiveIdx,
@@ -1457,10 +1847,18 @@ export function MpvSimulator({
     [slots, xToTime, dispDur]
   );
 
-  const applyDragAtOsdX = useCallback(
-    (osdX: number, dragArg: DragState) => {
+  const applyDragAtOsd = useCallback(
+    (osdX: number, osdY: number, dragArg: DragState) => {
       const drag = dragRef.current ?? dragArg;
       if (!drag) return;
+
+      if (drag.kind === 'movePanel') {
+        setOsdOffset({
+          x: Math.round(drag.origOx + (osdX - drag.startX)),
+          y: Math.round(drag.origOy + (osdY - drag.startY)),
+        });
+        return;
+      }
 
       if (drag.kind === 'scrub') {
         const rawTl = xToTime(osdX, dispDur);
@@ -1528,7 +1926,7 @@ export function MpvSimulator({
           : 0;
         const hi = sec.endTime - MIN_SEC_DUR;
         const val = clamp(effectiveT, lo, hi);
-        if (drag.linkedIdx === null && !sec.excluded && val > drag.origStart + MIN_SEC_DUR) {
+        if (!config.rippleMode && drag.linkedIdx === null && !sec.excluded && val > drag.origStart + MIN_SEC_DUR) {
           const cutSec: Section = {
             id: nextIdRef.current++,
             srcIdx,
@@ -1583,7 +1981,7 @@ export function MpvSimulator({
             : nextSec.endTime - MIN_SEC_DUR
           : srcObj.duration;
         const val = clamp(effectiveT, lo, hi);
-        if (drag.linkedIdx === null && !sec.excluded && val < drag.origEnd - MIN_SEC_DUR) {
+        if (!config.rippleMode && drag.linkedIdx === null && !sec.excluded && val < drag.origEnd - MIN_SEC_DUR) {
           const cutSec: Section = {
             id: nextIdRef.current++,
             srcIdx,
@@ -1625,6 +2023,7 @@ export function MpvSimulator({
       updateDragging,
       snapKeyframes,
       config.snapThresholdSec,
+      config.rippleMode,
     ]
   );
 
@@ -1633,7 +2032,7 @@ export function MpvSimulator({
     const onMove = (e: PointerEvent) => {
       const osd = clientToOsd(e.clientX, e.clientY);
       setHoverOsd(osd);
-      applyDragAtOsdX(osd.x, dragRef.current ?? dragging);
+      applyDragAtOsd(osd.x, osd.y, dragRef.current ?? dragging);
     };
     const onUp = (e: PointerEvent) => {
       const activeDrag = dragRef.current ?? dragging;
@@ -1646,7 +2045,7 @@ export function MpvSimulator({
           seekTo(mapped.srcTime, mapped.srcIdx);
         }
       } else if (activeDrag.kind === 'reorder') {
-        moveSection(activeDrag.secIdx, activeDrag.dropIdx);
+        moveSection(activeDrag.secIdx, activeDrag.dropIdx, true);
       } else if (
         (activeDrag.kind === 'start' || activeDrag.kind === 'end') &&
         activeDrag.linkedIdx !== null
@@ -1661,6 +2060,16 @@ export function MpvSimulator({
           setActiveIdx((prevIdx) => (prevIdx > stubIdx ? Math.max(0, prevIdx - 1) : prevIdx));
         }
       }
+      if (
+        (activeDrag.kind === 'start' || activeDrag.kind === 'end') &&
+        preDragSnapRef.current &&
+        preDragSigRef.current &&
+        sectionsSignature(sectionsRef.current) !== preDragSigRef.current
+      ) {
+        pushUndoSnapshot(preDragSnapRef.current);
+      }
+      preDragSnapRef.current = null;
+      preDragSigRef.current = null;
       updateDragging(null);
     };
 
@@ -1670,11 +2079,28 @@ export function MpvSimulator({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [dragging, clientToOsd, applyDragAtOsdX, xToTime, dispDur, timelineToSource, seekTo, moveSection, updateDragging]);
+  }, [dragging, clientToOsd, applyDragAtOsd, xToTime, dispDur, timelineToSource, seekTo, moveSection, updateDragging, pushUndoSnapshot]);
 
   const handleTrackPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (helpOpen) return;
     const osd = clientToOsd(e.clientX, e.clientY);
+
+    // 0. Dock Header free-drag handle
+    if (
+      osd.x >= L.panelX &&
+      osd.x <= L.panelX + L.panelW &&
+      osd.y >= L.panelY &&
+      osd.y < L.rulerY
+    ) {
+      updateDragging({
+        kind: 'movePanel',
+        startX: osd.x,
+        startY: osd.y,
+        origOx: osdOffset.x,
+        origOy: osdOffset.y,
+      });
+      return;
+    }
 
     // 1. Playhead cap grab (highest priority above timeline so playhead is always grabbable)
     if (dispDur > 0) {
@@ -1683,7 +2109,7 @@ export function MpvSimulator({
       if (Math.abs(osd.x - px) <= 12 && osd.y >= L.rulerY - 10 && osd.y <= L.timelineY + 2) {
         const drag: DragState = { kind: 'scrub' };
         updateDragging(drag);
-        applyDragAtOsdX(osd.x, drag);
+        applyDragAtOsd(osd.x, osd.y, drag);
         return;
       }
     }
@@ -1697,7 +2123,7 @@ export function MpvSimulator({
     ) {
       const drag: DragState = { kind: 'scrub' };
       updateDragging(drag);
-      applyDragAtOsdX(osd.x, drag);
+      applyDragAtOsd(osd.x, osd.y, drag);
       return;
     }
 
@@ -1708,13 +2134,13 @@ export function MpvSimulator({
         const sl = slots[i];
         if (!sl) continue;
         const s = sl.sec;
-        const sx = timeToX(sl.slotStart, dispDur);
-        const ex = timeToX(sl.slotEnd, dispDur);
+        const sx = timeToX(sl.slotStart, dispDur, true);
+        const ex = timeToX(sl.slotEnd, dispDur, true);
         const sw = ex - sx;
         const hitW = Math.min(L.handleHitW, Math.max(3, sw * 0.35));
         const distS = Math.abs(osd.x - sx);
         const distE = Math.abs(osd.x - ex);
-        if (distS <= hitW && distS <= distE) {
+        if (distS <= hitW && distS <= distE && sx >= L.trackX - hitW && sx <= L.trackX + L.trackW + hitW) {
           const prev = sections[i - 1];
           const linkedIdx =
             prev &&
@@ -1722,6 +2148,8 @@ export function MpvSimulator({
             Math.abs(prev.endTime - s.startTime) < 0.0005
               ? i - 1
               : null;
+          preDragSnapRef.current = makeUndoSnapshot();
+          preDragSigRef.current = sectionsSignature(sectionsRef.current);
           setActiveIdx(i);
           const drag: DragState = {
             kind: 'start',
@@ -1734,10 +2162,10 @@ export function MpvSimulator({
             totalDur: dispDur,
           };
           updateDragging(drag);
-          applyDragAtOsdX(osd.x, drag);
+          applyDragAtOsd(osd.x, osd.y, drag);
           return;
         }
-        if (distE <= hitW) {
+        if (distE <= hitW && ex >= L.trackX - hitW && ex <= L.trackX + L.trackW + hitW) {
           const nxt = sections[i + 1];
           const linkedIdx =
             nxt &&
@@ -1745,6 +2173,8 @@ export function MpvSimulator({
             Math.abs(nxt.startTime - s.endTime) < 0.0005
               ? i + 1
               : null;
+          preDragSnapRef.current = makeUndoSnapshot();
+          preDragSigRef.current = sectionsSignature(sectionsRef.current);
           setActiveIdx(i);
           const drag: DragState = {
             kind: 'end',
@@ -1757,7 +2187,7 @@ export function MpvSimulator({
             totalDur: dispDur,
           };
           updateDragging(drag);
-          applyDragAtOsdX(osd.x, drag);
+          applyDragAtOsd(osd.x, osd.y, drag);
           return;
         }
       }
@@ -1774,7 +2204,9 @@ export function MpvSimulator({
       const mapped = timelineToSource(rawTl);
       if (mapped) {
         const sl = slots[mapped.idx];
-        const ghostW = sl ? timeToX(sl.slotEnd, dispDur) - timeToX(sl.slotStart, dispDur) : 70;
+        const ghostW = sl
+          ? Math.max(12, Math.min(L.trackW, timeToX(sl.slotEnd, dispDur, true) - timeToX(sl.slotStart, dispDur, true)))
+          : 70;
         setActiveIdx(mapped.idx);
         setDragging({
           kind: 'dragPending',
@@ -1789,8 +2221,12 @@ export function MpvSimulator({
   const handleTrackWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     if (helpOpen || duration <= 0) return;
     const osd = clientToOsd(e.clientX, e.clientY);
-    if (osd.y < L.panelY) return;
+    if (osd.y < L.panelY || osd.y > L.panelY + L.dockH) return;
     e.preventDefault();
+    if (e.altKey) {
+      zoomTimeline(e.deltaY < 0 ? 1.35 : 1 / 1.35, osd.x);
+      return;
+    }
     const dir = e.deltaY < 0 ? 1 : -1;
     const step = e.ctrlKey ? 0.001 : e.shiftKey ? FRAME_STEP : 1.0;
     seekTo(Math.round((timePos + dir * step) * 1000) / 1000);
@@ -1826,6 +2262,10 @@ export function MpvSimulator({
       ]);
       setSections([{ id: 1, srcIdx: 1, startTime: 0, endTime: d, speed: 1.0, excluded: false }]);
       nextIdRef.current = 2;
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setTlZoom(1.0);
+      setTlViewStart(0);
       setActiveIdx(0);
       setActiveSrcIdx(1);
       setTimePos(0);
@@ -1845,6 +2285,7 @@ export function MpvSimulator({
       const d = Number.isFinite(probeVid.duration) && probeVid.duration > 0 ? probeVid.duration : 15;
       const w = probeVid.videoWidth || 1280;
       const h = probeVid.videoHeight || 720;
+      pushUndoSnapshot();
       setSources((prev) => {
         const newId = prev.length + 1;
         const added: VideoSource = {
@@ -1974,6 +2415,21 @@ export function MpvSimulator({
         : `Export · ${exportModeName}`
     );
 
+    const cutOrDropLbl =
+      config.rippleMode && sections.length > 1
+        ? L.tier === 'full'
+          ? 'RippleDel'
+          : L.tier === 'compact'
+          ? 'RipDel'
+          : 'Del'
+        : L.tier === 'full'
+        ? isExcluded
+          ? 'Restore'
+          : 'Cut/Drop'
+        : isExcluded
+        ? 'Keep'
+        : 'Cut';
+
     const allActions: FlexButtonItem[] = [
       // Row 1: Navigation, Ordering, Marking & Splitting (13)
       { id: 'play', label: paused ? 'Play' : 'Pause', onClick: () => setPaused((p) => !p) },
@@ -1986,7 +2442,7 @@ export function MpvSimulator({
       { id: 'set_in', label: L.tier === 'mini' ? `In${config.setStartKey}` : `In ${config.setStartKey}`, onClick: () => setActiveBoundary('start') },
       { id: 'set_out', label: L.tier === 'mini' ? `Out${config.setEndKey}` : `Out ${config.setEndKey}`, onClick: () => setActiveBoundary('end') },
       { id: 'split', label: L.tier === 'full' ? `Split (${config.splitKey})` : 'Split', onClick: splitAtPlayhead },
-      { id: 'exclude', label: L.tier === 'full' ? (isExcluded ? 'Restore' : 'Cut/Drop') : (isExcluded ? 'Keep' : 'Cut'), active: isExcluded, onClick: toggleExcludeActive },
+      { id: 'exclude', label: cutOrDropLbl, active: isExcluded || (config.rippleMode && sections.length > 1), onClick: toggleExcludeActive },
       { id: 'join_vid', label: L.tier === 'full' ? `+Vid (${config.joinKey})` : '+Vid', active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
       { id: 'snap', label: L.tier === 'mini' ? 'KF' : 'KF Snap', active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
       // Row 2: Speed, Audio, Modes, Utilities & Export (12)
@@ -2100,6 +2556,14 @@ export function MpvSimulator({
   const infoY = L.rowInfoY + Math.floor((L.infoH - 1) / 2);
 
   const infoRightText = useMemo(() => {
+    const modeBadges: string[] = [];
+    if (config.rippleMode) modeBadges.push('Ripple');
+    if (tlZoom > 1.01) modeBadges.push(`${tlZoom.toFixed(1)}x`);
+    if (config.targetSizeMb > 0) modeBadges.push(`${config.targetSizeMb}MB`);
+    if (config.subtitleMode === 'keep') modeBadges.push('Sub:Keep');
+    else if (config.subtitleMode === 'burn') modeBadges.push('Sub:Burn');
+    if (config.osdPosition === 'top') modeBadges.push('Top');
+    const badgePrefix = modeBadges.length > 0 ? `${modeBadges.join(' · ')} · ` : '';
     const srcTag = multiClips ? `${sources.length}V · ` : '';
     const modeLbl =
       exportPlan.keptCount === 0
@@ -2107,12 +2571,25 @@ export function MpvSimulator({
         : exportPlan.mode === 'Lossless Copy'
         ? 'Copy'
         : 'Filtergraph';
-    const raw = `${srcTag}${totalKeyframesCount} KF · ${exportPlan.keptCount}/${sections.length} Kept · Out ${formatTime(
+    const raw = `${badgePrefix}${srcTag}${totalKeyframesCount} KF · ${exportPlan.keptCount}/${sections.length} Kept · Out ${formatTime(
       exportPlan.estimatedDuration,
       true
     )} · ${modeLbl}`;
     return truncateEllipsisPx(raw, L.rightColW, headerRightFs);
-  }, [L.rightColW, headerRightFs, totalKeyframesCount, exportPlan, sections.length, multiClips, sources.length]);
+  }, [
+    L.rightColW,
+    headerRightFs,
+    config.rippleMode,
+    config.targetSizeMb,
+    config.subtitleMode,
+    config.osdPosition,
+    tlZoom,
+    totalKeyframesCount,
+    exportPlan,
+    sections.length,
+    multiClips,
+    sources.length,
+  ]);
 
   const infoLeftText = useMemo(() => {
     if (!activeSection) return 'No media loaded';
@@ -2387,38 +2864,46 @@ export function MpvSimulator({
           }}
           className="relative overflow-hidden rounded-lg border border-[var(--studio-border)] bg-[#080A0F] select-none shadow-sm"
         >
-          <div
-            style={{
-              height: `${
-                100 -
-                (editorActive && avoidOverlap
-                  ? clamp(
-                      ((L.canvasH - Math.max(0, L.panelY - 4)) / Math.max(1, L.canvasH)) * 100,
-                      0,
-                      65
-                    )
-                  : 0)
-              }%`,
-            }}
-            className="relative w-full bg-black transition-[height] duration-150 ease-out"
-          >
-            {currentSource.url ? (
-              <video
-                key={currentSource.id}
-                ref={videoRef}
-                src={currentSource.url}
-                playsInline
-                className="h-full w-full object-contain bg-black"
-              />
-            ) : (
-              <canvas
-                ref={canvasRef}
-                width={winPreset.w}
-                height={winPreset.h}
-                className="h-full w-full block object-contain"
-              />
-            )}
-          </div>
+          {(() => {
+            const dockedTop = L.panelY + L.dockH / 2 < L.canvasH / 2;
+            const overlapPct =
+              editorActive && avoidOverlap
+                ? dockedTop
+                  ? clamp(((L.panelY + L.dockH + 4) / Math.max(1, L.canvasH)) * 100, 0, 65)
+                  : clamp(((L.canvasH - Math.max(0, L.panelY - 4)) / Math.max(1, L.canvasH)) * 100, 0, 65)
+                : 0;
+            return (
+              <div className="flex h-full w-full flex-col">
+                {dockedTop && overlapPct > 0 && (
+                  <div
+                    style={{ height: `${overlapPct}%` }}
+                    className="w-full shrink-0 transition-[height] duration-150 ease-out"
+                  />
+                )}
+                <div
+                  style={{ height: `${100 - overlapPct}%` }}
+                  className="relative w-full bg-black transition-[height] duration-150 ease-out"
+                >
+                  {currentSource.url ? (
+                    <video
+                      key={currentSource.id}
+                      ref={videoRef}
+                      src={currentSource.url}
+                      playsInline
+                      className="h-full w-full object-contain bg-black"
+                    />
+                  ) : (
+                    <canvas
+                      ref={canvasRef}
+                      width={winPreset.w}
+                      height={winPreset.h}
+                      className="h-full w-full block object-contain"
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Persistent Responsive Export Status Badge (when dock is closed) */}
           {!editorActive && exportBadge && (
@@ -2520,7 +3005,31 @@ export function MpvSimulator({
                 strokeWidth={1.2}
               />
 
-              {/* Zone 1: Header Zone (Left Info + Fixed Right Summary + 1px Divider) */}
+              {/* Zone 1: Header Zone (Drag Grip + Left Info + Fixed Right Summary + 1px Divider) */}
+              {L.trackX - L.panelX >= 10 &&
+                (() => {
+                  const gx = L.panelX + Math.floor((L.trackX - L.panelX) / 2) - 2;
+                  return [-1, 0, 1].map((di) => (
+                    <g key={`grip-${di}`} className="pointer-events-none">
+                      <rect
+                        x={gx}
+                        y={infoY + di * 4 - 1}
+                        width={2}
+                        height={2}
+                        fill={palette.osdTextMuted}
+                        fillOpacity={0.6}
+                      />
+                      <rect
+                        x={gx + 3}
+                        y={infoY + di * 4 - 1}
+                        width={2}
+                        height={2}
+                        fill={palette.osdTextMuted}
+                        fillOpacity={0.6}
+                      />
+                    </g>
+                  ));
+                })()}
               <text
                 x={L.trackX}
                 y={infoY + infoFs * 0.34}
@@ -2528,6 +3037,7 @@ export function MpvSimulator({
                 fontSize={infoFs}
                 fontWeight={700}
                 fontFamily={OSD_MONO_FONT}
+                className="pointer-events-none"
               >
                 {infoLeftText}
               </text>
@@ -2539,9 +3049,18 @@ export function MpvSimulator({
                 fillOpacity={0.62}
                 fontSize={headerRightFs}
                 fontFamily={OSD_MONO_FONT}
+                className="pointer-events-none"
               >
                 {infoRightText}
               </text>
+              <rect
+                x={L.panelX}
+                y={L.panelY}
+                width={L.panelW}
+                height={Math.max(18, L.rulerY - L.panelY)}
+                fill="transparent"
+                className={dragging?.kind === 'movePanel' ? 'cursor-grabbing' : 'cursor-grab'}
+              />
               <line
                 x1={L.trackX}
                 y1={L.rowInfoY + L.infoH - 1}
@@ -2552,7 +3071,7 @@ export function MpvSimulator({
                 strokeWidth={1}
               />
 
-              {/* Zone 2: Ruler Zone (8-12 ticks, mm:ss labels, 2px tick marks at bottom) */}
+              {/* Zone 2: Ruler Zone (8-12 ticks, zoom-aware timestamps, 2px tick marks at bottom) */}
               <rect
                 x={L.trackX}
                 y={L.rulerY}
@@ -2563,6 +3082,8 @@ export function MpvSimulator({
               />
               <g clipPath="url(#rulerClip)" className="pointer-events-none">
                 {(() => {
+                  const { vs, visDur } = getViewWindow(dispDur);
+                  if (dispDur <= 0 || visDur <= 0) return null;
                   const ticks = L.ticks;
                   const rulerFs = Math.max(8, L.fontSz - 8);
                   const labelCy = L.rulerY + Math.max(2, Math.floor((L.rulerH - 3) / 2));
@@ -2570,7 +3091,7 @@ export function MpvSimulator({
                     const frac = i / ticks;
                     const tx = L.trackX + frac * L.trackW;
                     const anchor = i === 0 ? 'start' : i === ticks ? 'end' : 'middle';
-                    const lbl = formatTimeShort(frac * dispDur);
+                    const lbl = formatZoomTick(vs + frac * visDur, visDur);
                     return (
                       <g key={i}>
                         <line
@@ -2613,22 +3134,43 @@ export function MpvSimulator({
 
               <g clipPath="url(#timelineClip)">
                 {(() => {
+                  const { vs, ve, visDur } = getViewWindow(dispDur);
                   const isReordering = dragging?.kind === 'reorder';
                   const draggedIdx = isReordering ? dragging.secIdx : -1;
                   const blkFs = Math.max(8, L.fontSz - 8);
                   const kfH = Math.max(4, Math.floor(L.timelineH * 0.25));
                   const kfY = L.timelineY + L.timelineH - kfH;
 
+                  const visBlocks: Array<{
+                    sl: (typeof slots)[number];
+                    sx: number;
+                    ex: number;
+                    sw: number;
+                  }> = [];
+                  let prevEndX = L.trackX;
+                  for (const sl of slots) {
+                    if (sl.slotEnd > vs - 0.0001 && sl.slotStart < ve + 0.0001) {
+                      const rawSx = timeToX(sl.slotStart, dispDur, true);
+                      const rawEx = timeToX(sl.slotEnd, dispDur, true);
+                      const csx = Math.max(L.trackX, rawSx);
+                      const cex = Math.min(L.trackX + L.trackW, rawEx);
+                      let sx = Math.max(prevEndX, csx);
+                      let sw = Math.max(2, cex - sx);
+                      if (sx + sw > L.trackX + L.trackW) {
+                        sx = Math.max(prevEndX, L.trackX + L.trackW - 2);
+                        sw = Math.max(2, L.trackX + L.trackW - sx);
+                      }
+                      prevEndX = sx + sw;
+                      visBlocks.push({ sl, sx, ex: sx + sw, sw });
+                    }
+                  }
+
                   return (
                     <>
                       {/* Pass 1: Section Blocks + CUT Diagonal Hatch */}
-                      {slots.map((sl) => {
+                      {visBlocks.map(({ sl, sx, sw }) => {
                         const sec = sl.sec;
                         const idx = sl.idx;
-                        const rawSx = timeToX(sl.slotStart, dispDur);
-                        const rawEx = timeToX(sl.slotEnd, dispDur);
-                        const sw = Math.max(2, rawEx - rawSx);
-                        const sx = Math.min(rawSx, L.trackX + L.trackW - sw);
                         const isActive = idx === safeActiveIdx;
                         const isDragged = isReordering && idx === draggedIdx;
 
@@ -2648,7 +3190,7 @@ export function MpvSimulator({
                               height={L.timelineH - 2}
                               rx={r}
                               fill={fill}
-                              fillOpacity={isDragged ? 0.45 : sec.excluded ? 0.9 : 0.9}
+                              fillOpacity={isDragged ? 0.45 : 0.9}
                               stroke={isActive ? palette.osdActiveBorder : palette.osdPanelBg}
                               strokeWidth={isActive ? 2 : 1}
                               className={isReordering ? 'cursor-grabbing' : 'cursor-grab'}
@@ -2670,17 +3212,14 @@ export function MpvSimulator({
 
                       {/* Pass 2: Keyframe Ticks (2px wide, bottom 25%, BEHIND block labels) */}
                       <g className="pointer-events-none">
-                        {slots.map((sl) => {
+                        {visBlocks.map(({ sl, sx, sw }) => {
                           const sObj = sources[(sl.srcIdx ?? 1) - 1] ?? currentSource;
                           const kfs = sObj.keyframes;
-                          const rawSx = timeToX(sl.slotStart, dispDur);
-                          const rawEx = timeToX(sl.slotEnd, dispDur);
-                          const sw = Math.max(2, rawEx - rawSx);
-                          const sx = Math.min(rawSx, L.trackX + L.trackW - sw);
                           return kfs.map((kf, ki) => {
                             if (kf < sl.sec.startTime || kf > sl.sec.endTime) return null;
                             const tlKf = sl.slotStart + (kf - sl.sec.startTime);
-                            const kx = timeToX(tlKf, dispDur);
+                            if (tlKf < vs || tlKf > ve) return null;
+                            const kx = timeToX(tlKf, dispDur, true);
                             if (kx < sx || kx > sx + sw) return null;
                             return (
                               <rect
@@ -2697,15 +3236,11 @@ export function MpvSimulator({
                         })}
                       </g>
 
-                      {/* Pass 3: Section Block Labels (centered, font_sz - 8, alpha 0x10) */}
+                      {/* Pass 3: Section Block Labels */}
                       <g className="pointer-events-none">
-                        {slots.map((sl) => {
+                        {visBlocks.map(({ sl, sx, sw }) => {
                           const sec = sl.sec;
                           const idx = sl.idx;
-                          const rawSx = timeToX(sl.slotStart, dispDur);
-                          const rawEx = timeToX(sl.slotEnd, dispDur);
-                          const sw = Math.max(2, rawEx - rawSx);
-                          const sx = Math.min(rawSx, L.trackX + L.trackW - sw);
                           const cy = L.timelineY + L.timelineH / 2;
                           const lineOffset = Math.max(6, Math.floor(blkFs * 0.68));
                           const badge = sec.excluded ? 'CUT' : formatSpeed(sec.speed);
@@ -2766,6 +3301,20 @@ export function MpvSimulator({
                         })}
                       </g>
 
+                      {/* Zoom viewport scrollbar along top inside edge when zoomed */}
+                      {tlZoom > 1.01 && dispDur > 0 && (
+                        <rect
+                          x={L.trackX + clamp(vs / dispDur, 0, 1) * L.trackW}
+                          y={L.timelineY + 1}
+                          width={Math.max(12, clamp(visDur / dispDur, 0, 1) * L.trackW)}
+                          height={2.5}
+                          rx={1}
+                          fill={palette.osdAccent}
+                          fillOpacity={0.85}
+                          className="pointer-events-none"
+                        />
+                      )}
+
                       {/* Drag-to-Reorder drop insertion indicator */}
                       {isReordering && dragging.kind === 'reorder' && slots[dragging.dropIdx] && (
                         <g className="pointer-events-none">
@@ -2798,7 +3347,9 @@ export function MpvSimulator({
               {/* Playhead: 5px radius cap in Ruler + 2px vertical line through Timeline */}
               {dispDur > 0 &&
                 (() => {
+                  const { vs, ve } = getViewWindow(dispDur);
                   const tlPos = sourceToTimeline(timePos, safeActiveIdx);
+                  if (tlPos < vs - 0.001 || tlPos > ve + 0.001) return null;
                   const px = timeToX(tlPos, dispDur);
                   return (
                     <g className="pointer-events-none">
@@ -2821,7 +3372,7 @@ export function MpvSimulator({
                   );
                 })()}
 
-                    {/* Hover Timestamp Tooltip (floats cleanly above dock) */}
+                    {/* Hover Timestamp Tooltip (flips below dock when docked at top) */}
                     {hoverInfo && (
                       <g className="pointer-events-none">
                         <line
@@ -2855,7 +3406,11 @@ export function MpvSimulator({
                             L.trackX,
                             L.trackX + L.trackW - tw
                           );
-                          const ty = Math.max(4, L.panelY - th - 4);
+                          const rawTy = L.panelY - th - 4;
+                          const ty =
+                            rawTy >= 4
+                              ? rawTy
+                              : Math.min(L.canvasH - th - 4, L.panelY + L.dockH + 4);
                           return (
                             <>
                               <rect
@@ -2964,6 +3519,8 @@ export function MpvSimulator({
                   palette={palette}
                   keyframesCount={totalKeyframesCount}
                   sourcesCount={sources.length}
+                  tlZoom={tlZoom}
+                  undoCount={undoStackRef.current.length}
                   helpTab={helpTab}
                   onSelectTab={setHelpTab}
                   onCycleTheme={onCycleTheme}
@@ -3026,7 +3583,7 @@ export function MpvSimulator({
                 Generated FFmpeg Export Command
               </h2>
               <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
-                Auto-selected mode:{' '}
+                Mode:{' '}
                 <span className="font-medium text-[var(--studio-accent)]">{exportPlan.mode}</span>
                 <span className="mx-1.5" aria-hidden="true">
                   ·
@@ -3038,10 +3595,20 @@ export function MpvSimulator({
                 <span className="mx-1.5" aria-hidden="true">
                   ·
                 </span>
-                Output duration:{' '}
+                Output:{' '}
                 <span className="font-mono tabular-nums text-[var(--studio-text-strong)]">
                   {formatTime(exportPlan.estimatedDuration, true)}
                 </span>
+                {exportPlan.targetVideoKbps && (
+                  <>
+                    <span className="mx-1.5" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--studio-accent)]">
+                      ~{exportPlan.targetVideoKbps} kbps ({config.targetSizeMb}MB cap)
+                    </span>
+                  </>
+                )}
               </p>
             </div>
             <button
@@ -3325,6 +3892,8 @@ interface OsdHelpModalProps {
   palette: ThemePalette;
   keyframesCount: number;
   sourcesCount: number;
+  tlZoom: number;
+  undoCount: number;
   helpTab: 1 | 2;
   onSelectTab: (tab: 1 | 2) => void;
   onCycleTheme: () => void;
@@ -3338,6 +3907,8 @@ function OsdHelpModal({
   palette,
   keyframesCount,
   sourcesCount,
+  tlZoom,
+  undoCount,
   helpTab,
   onSelectTab,
   onCycleTheme,
@@ -3373,20 +3944,20 @@ function OsdHelpModal({
   const shortcuts: Array<[string, string]> = [
     [`${config.toggleKey} / Esc`, 'Toggle editor / close help'],
     [`${config.helpKey} / ? / F1`, 'Open or close help (1/2/Tab tabs)'],
-    [`${config.themeKey} / ${config.avoidOverlapKey}`, 'Cycle theme / No-overlap video'],
-    ['SPACE', 'Play / Pause playback'],
-    ['LEFT / RIGHT', 'Step -1 / +1 video frame'],
-    ['Shift+LEFT/RIGHT', 'Precision step -1ms / +1ms (0.001s)'],
-    ['Ctrl+LEFT/RIGHT', 'Fine step -10ms / +10ms (0.010s)'],
-    ['UP / DOWN', 'Select previous / next section'],
-    [`${config.moveLeftKey} / Right`, 'Reorder active section left / right'],
-    [`${config.setStartKey} / ${config.setEndKey}`, 'Set section In / Out to playhead'],
-    [`${config.splitKey} / ${config.deleteKey}`, 'Split at playhead / Cut or Restore'],
-    [config.joinKey, 'Add / combine another video clip'],
-    [config.speedKey, 'Type speed (0-9, ., Enter, Esc)'],
-    ['a / m', 'Cycle audio track / Mute audio'],
-    ['k / l', 'Keyframe Snap / Loop section'],
+    [`${config.themeKey} / ${config.avoidOverlapKey} / ${config.osdPosKey}`, 'Theme / No-Overlap / Dock Top-Bottom'],
+    ['SPACE / LEFT / RIGHT', 'Play-Pause / -1f +1f frame step'],
+    ['Shift / Ctrl + LEFT/RIGHT', 'Precision step +-1ms / +-10ms'],
+    [`UP / DOWN · ${config.moveLeftKey}`, 'Select section / Move left-right'],
+    [`${config.setStartKey} / ${config.setEndKey} · ${config.splitKey}`, 'Set In / Out / Split at playhead'],
+    [`${config.deleteKey} / Shift+${config.deleteKey}`, 'Cut-Drop / Force Ripple Delete'],
+    [`${config.rippleKey} / Ctrl+z / Ctrl+y`, 'Ripple mode / Undo / Redo'],
+    ['= / - / 0 / Alt+Wheel', 'Zoom timeline in, out, reset 1.0x'],
+    [`${config.joinKey} / ${config.speedKey}`, '+Combine video / Type speed (0-9,.)'],
+    ['a / m / l', 'Audio track / Mute / Loop section'],
+    [`k / ${config.exportModeKey}`, 'Keyframe Snap / Cycle Export mode'],
+    [`${config.sizePresetKey} / ${config.subtitleKey}`, 'Size cap (MB) / Subs (drop/keep/burn)'],
     [`ENTER / ${config.previewExportKey}`, 'Export video / Preview in ffplay'],
+    [config.saveConfKey, 'Save settings to trimmer.conf'],
   ];
 
   const binMode = config.autoResolvePortableBins ? 'Portable' : 'PATH';
@@ -3400,23 +3971,24 @@ function OsdHelpModal({
   const qStr = isVaapi
     ? `QP ${config.vaapiQp}`
     : `CRF ${config.videoCrf} · ${config.videoPreset}`;
-  const behStr = `SkipCuts:${config.skipExcludedInPreview ? 'ON' : 'OFF'} · NoOverlap:${config.avoidVideoOverlap ? 'ON' : 'OFF'} · AutoPlay:${config.previewAfterExport ? 'ON' : 'OFF'}`;
+  const capStr = config.targetSizeMb > 0 ? `${config.targetSizeMb} MB cap` : 'Unlimited (CRF/QP)';
+  const behStr = `Ripple:${config.rippleMode ? 'ON' : 'OFF'} · Dock:${config.osdPosition === 'top' ? 'Top' : 'Bot'} · Zoom:${tlZoom.toFixed(1)}x`;
 
   const guideEntries: Array<
     { heading: string } | { label: string; text: string }
   > = [
-    { heading: 'Mouse & Wheel (No Buttons)' },
-    { label: 'Wheel', text: 'Seek 1.0s · Shift=1f · Ctrl=1ms' },
-    { label: 'Drag section', text: 'Drag block horizontally to reorder' },
-    { label: 'Drag edge/cap', text: 'Trim In/Out edge or scrub playhead' },
+    { heading: 'Mouse & Drag Handles' },
+    { label: 'Header Bar', text: 'Drag top header bar to reposition OSD' },
+    { label: 'Wheel / Alt', text: 'Seek 1.0s · Shift=1f · Ctrl=1ms · Alt=Zoom' },
+    { label: 'Block / Edge', text: 'Drag body to reorder · Edge to trim' },
     { heading: 'Hidden Config Options (trimmer.conf)' },
-    { label: 'Export mode', text: `${config.exportMode} (auto/copy/reencode) · ${outFmtDesc}` },
-    { label: 'Video encode', text: `${config.videoEncoder} · ${qStr}` },
-    { label: 'Audio encode', text: `${config.audioEncoder} @ ${config.audioBitrate}` },
+    { label: 'Export / Size', text: `${config.exportMode} · ${capStr} · ${outFmtDesc}` },
+    { label: 'Video Encode', text: `${config.videoEncoder} · ${qStr}` },
+    { label: 'Audio / Subs', text: `${config.audioEncoder} @ ${config.audioBitrate} · Subs: ${config.subtitleMode}` },
     { label: 'Precision/UI', text: `Min 0.001s · Snap ${config.snapThresholdSec.toFixed(2)}s · Scale ${config.uiScale.toFixed(1)}x` },
-    { label: 'Behavior', text: behStr },
+    { label: 'Active Modes', text: behStr },
     { heading: 'Environment & Paths' },
-    { label: 'Live Preview', text: 'Switches clips & skips cuts automatically' },
+    { label: 'Live Preview', text: `SkipCuts:${config.skipExcludedInPreview ? 'ON' : 'OFF'} · NoOvlp:${config.avoidVideoOverlap ? 'ON' : 'OFF'} · ${undoCount} Undo` },
     { label: 'ffmpeg / Clips', text: `${binMode} · ${sourcesCount} clip(s) loaded` },
     { label: 'ffprobe/play', text: `${binMode} · ${keyframesCount} keyframes loaded` },
     { label: 'Output', text: outDesc },

@@ -374,18 +374,28 @@ export function InstallGuide({ config }: InstallGuideProps) {
     { key: config.splitKey, scope: 'Editor Open', action: 'Split section under playhead into two adjacent sections' },
     { key: config.setStartKey, scope: 'Editor Open', action: 'Set active section start boundary to current playhead' },
     { key: config.setEndKey, scope: 'Editor Open', action: 'Set active section end boundary to current playhead' },
-    { key: config.deleteKey, scope: 'Editor Open', action: 'Toggle Exclude / Restore on the active section' },
+    { key: config.deleteKey, scope: 'Editor Open', action: 'Cut/Drop section (or Ripple Delete when Ripple mode is ON)' },
+    { key: `Shift+${config.deleteKey}`, scope: 'Editor Open', action: 'Force Ripple Delete active section and collapse timeline' },
+    { key: config.rippleKey, scope: 'Editor Open', action: 'Toggle Ripple Edit mode (edits close gaps instead of CUT blocks)' },
+    { key: 'Ctrl+z / Ctrl+y', scope: 'Editor Open', action: 'Undo / Redo timeline edits (up to 50 steps)' },
+    { key: '= / - / 0 / Alt+Wheel', scope: 'Editor Open', action: 'Zoom timeline in (up to 64x), out, or reset 1.0x' },
     { key: config.speedKey, scope: 'Editor Open', action: 'Type custom numeric section speed (0-9, ., Enter)' },
     { key: config.joinKey, scope: 'Editor Open', action: 'Add / combine another video clip onto the timeline (file picker or playlist)' },
     { key: `${config.moveLeftKey} / ${config.moveRightKey}`, scope: 'Editor Open', action: 'Move active section earlier or later (or drag section horizontally)' },
     { key: 'Space', scope: 'Editor Open', action: 'Play / Pause preview across combined clips' },
-    { key: 'Left / Right', scope: 'Editor Open', action: 'Step backward or forward exactly 1 frame' },
+    { key: 'Left / Right', scope: 'Editor Open', action: 'Step -1f / +1f (Shift: +-1ms, Ctrl: +-10ms)' },
     { key: 'Up / Down', scope: 'Editor Open', action: 'Jump to previous or next timeline section' },
-    { key: 'Wheel / Shift+Wheel', scope: 'Editor Open', action: 'Scroll 1s through video, or step 1 frame with Shift' },
+    { key: 'Wheel / Shift+Wheel', scope: 'Editor Open', action: 'Scroll 1s, Shift=1f, Ctrl=1ms, Alt=Zoom timeline' },
     { key: 'k', scope: 'Editor Open', action: 'Toggle Snap to Keyframes on/off' },
     { key: 'l', scope: 'Editor Open', action: 'Toggle A-B loop across the active section' },
     { key: 'm', scope: 'Editor Open', action: 'Toggle Mute Audio (-an) for preview and export' },
     { key: 'a', scope: 'Editor Open', action: 'Cycle active audio track (aid) for preview and export' },
+    { key: config.exportModeKey, scope: 'Editor Open', action: 'Cycle export pipeline mode (auto / copy / reencode)' },
+    { key: config.sizePresetKey, scope: 'Editor Open', action: 'Cycle Discord / share target file-size cap (Off, 8, 10, 25, 50, 100 MB)' },
+    { key: config.subtitleKey, scope: 'Editor Open', action: 'Cycle subtitle handling (drop / keep / burn-in)' },
+    { key: config.osdPosKey, scope: 'Editor Open', action: 'Toggle OSD dock between Top and Bottom (or drag header bar)' },
+    { key: config.avoidOverlapKey, scope: 'Editor Open', action: 'Toggle No-Overlap video margin beside Top/Bottom OSD dock' },
+    { key: config.saveConfKey, scope: 'Editor Open', action: 'Save current live UI & export settings back to script-opts/trimmer.conf' },
     { key: 'Enter', scope: 'Editor Open', action: 'Run asynchronous FFmpeg export (combines clips & arranged order)' },
     { key: config.previewExportKey, scope: 'Editor Open', action: 'Preview last exported video in portable ffplay' },
     { key: config.themeKey, scope: 'Editor Open', action: 'Cycle OSD color theme (Amber, Cyan, Emerald, Violet, Rose, Light)' },
@@ -798,8 +808,9 @@ export function InstallGuide({ config }: InstallGuideProps) {
             <li>
               Trims virtually any video format by matching codecs to{' '}
               <code className="font-mono text-xs">mp4/mkv/webm/avi/wmv/ogv/mpg/ts/mxf/gif</code>,
-              normalizing odd dimensions/10-bit pixel formats, and auto-retrying failed stream
-              copies via Filtergraph (remuxing read-only{' '}
+              supporting hardware GPU encoders (<code className="font-mono text-xs">NVENC / QSV / AMF / VideoToolbox / VAAPI</code>),
+              target file-size bitrate caps, subtitle drop/keep/burn-in, and auto-retrying failed
+              stream copies via Filtergraph (remuxing read-only{' '}
               <code className="font-mono text-xs">rmvb/wtv/bik/dv/h264</code> inputs to{' '}
               <code className="font-mono text-xs">fallback_format</code>).
             </li>

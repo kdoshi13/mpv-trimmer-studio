@@ -260,6 +260,25 @@ export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
   },
 };
 
+export type VideoEncoderId =
+  | 'libx264'
+  | 'libx265'
+  | 'h264_nvenc'
+  | 'hevc_nvenc'
+  | 'h264_qsv'
+  | 'hevc_qsv'
+  | 'h264_amf'
+  | 'hevc_amf'
+  | 'h264_videotoolbox'
+  | 'hevc_videotoolbox'
+  | 'h264_vaapi'
+  | 'hevc_vaapi';
+
+export type SubtitleMode = 'drop' | 'keep' | 'burn';
+export type OsdDockPosition = 'bottom' | 'top';
+
+export const TARGET_SIZE_PRESETS = [0, 8, 10, 25, 50, 100] as const;
+
 export interface TrimmerConfig {
   toggleKey: string;
   splitKey: string;
@@ -274,12 +293,20 @@ export interface TrimmerConfig {
   helpKey: string;
   themeKey: string;
   avoidOverlapKey: string;
+  rippleKey: string;
+  exportModeKey: string;
+  osdPosKey: string;
+  sizePresetKey: string;
+  subtitleKey: string;
+  saveConfKey: string;
   minSpeed: number;
   maxSpeed: number;
   snapToKeyframes: boolean;
   snapThresholdSec: number;
   skipExcludedInPreview: boolean;
   avoidVideoOverlap: boolean;
+  rippleMode: boolean;
+  osdPosition: OsdDockPosition;
   autoResolvePortableBins: boolean;
   previewAfterExport: boolean;
   disableDblclickFullscreen: boolean;
@@ -292,7 +319,9 @@ export interface TrimmerConfig {
   outputFormat: string;
   fallbackFormat: string;
   exportMode: 'auto' | 'copy' | 'reencode';
-  videoEncoder: 'libx264' | 'libx265' | 'h264_vaapi' | 'hevc_vaapi';
+  subtitleMode: SubtitleMode;
+  targetSizeMb: number;
+  videoEncoder: VideoEncoderId;
   videoCrf: number;
   videoPreset: string;
   vaapiDevice: string;
@@ -315,12 +344,20 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   helpKey: 'h',
   themeKey: 'c',
   avoidOverlapKey: 'o',
+  rippleKey: 'r',
+  exportModeKey: 'e',
+  osdPosKey: 'u',
+  sizePresetKey: 'g',
+  subtitleKey: 'b',
+  saveConfKey: 'Ctrl+s',
   minSpeed: 0.25,
   maxSpeed: 8.0,
   snapToKeyframes: true,
   snapThresholdSec: 0.75,
   skipExcludedInPreview: true,
   avoidVideoOverlap: false,
+  rippleMode: false,
+  osdPosition: 'bottom',
   autoResolvePortableBins: true,
   previewAfterExport: false,
   disableDblclickFullscreen: true,
@@ -333,6 +370,8 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   outputFormat: '',
   fallbackFormat: 'mp4',
   exportMode: 'auto',
+  subtitleMode: 'drop',
+  targetSizeMb: 0,
   videoEncoder: 'libx264',
   videoCrf: 18,
   videoPreset: 'medium',
@@ -509,9 +548,47 @@ export interface ExportPlan {
   outputExt: string;
   outputPath: string;
   estimatedDuration: number;
+  targetVideoKbps: number | null;
   commandString: string;
   filterComplex: string | null;
 }
+
+export function computeTargetVideoKbps(
+  targetSizeMb: number,
+  durationSec: number,
+  includeAudio: boolean,
+  audioBitrateStr: string
+): number | null {
+  if (!targetSizeMb || targetSizeMb <= 0 || durationSec <= 0) return null;
+  const parsedAudio = parseInt(String(audioBitrateStr || '192').replace(/[^0-9]/g, ''), 10);
+  const audioKbps = includeAudio ? (Number.isFinite(parsedAudio) && parsedAudio > 0 ? parsedAudio : 192) : 0;
+  // Reserve ~6% container & mux overhead so target file size caps (e.g. 10MB/25MB) are safely met
+  const totalKbits = targetSizeMb * 8 * 1024 * 0.94;
+  const totalKbps = totalKbits / Math.max(0.5, durationSec);
+  return Math.max(100, Math.floor(totalKbps - audioKbps));
+}
+
+function mapNvencPreset(preset: string): string {
+  const p = preset.trim().toLowerCase();
+  const map: Record<string, string> = {
+    ultrafast: 'p1',
+    superfast: 'p2',
+    veryfast: 'p2',
+    faster: 'p3',
+    fast: 'p3',
+    medium: 'p4',
+    slow: 'p5',
+    slower: 'p6',
+    veryslow: 'p7',
+  };
+  return map[p] ?? (/^p[1-7]$/.test(p) ? p : 'p4');
+}
+
+function escapeSubtitlesPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+const MP4_FAMILY_SET = new Set(['mp4', 'm4v', 'f4v', 'mov', '3gp', '3g2']);
 
 export function buildExportPlan(params: {
   sections: Section[];
@@ -556,6 +633,7 @@ export function buildExportPlan(params: {
       outputExt,
       outputPath,
       estimatedDuration: 0,
+      targetVideoKbps: null,
       commandString: '# All sections are currently cut/dropped. Restore at least one section to export.',
       filterComplex: null,
     };
@@ -563,9 +641,12 @@ export function buildExportPlan(params: {
 
   const uniqueSrcs = new Set(kept.map((s) => s.srcIdx ?? 1));
   const isImageFmt = outputExt === 'gif' || outputExt === 'webp' || outputExt === 'apng';
+  const hasSizeLimit = config.targetSizeMb > 0 && !isImageFmt;
   const singleCopyEligible =
     config.exportMode !== 'reencode' &&
     !isImageFmt &&
+    !hasSizeLimit &&
+    config.subtitleMode !== 'burn' &&
     kept.length === 1 &&
     uniqueSrcs.size === 1 &&
     Math.abs(kept[0].speed - 1.0) < 0.005 &&
@@ -575,10 +656,12 @@ export function buildExportPlan(params: {
 
   const trackObj = audioTracks.find((t) => t.id === selectedAid);
   const aFfIdx = trackObj?.ffIndex ?? 0;
+  const subKeepArg = MP4_FAMILY_SET.has(outputExt) ? '-map 0:s:0? -c:s mov_text' : '-map 0:s:0? -c:s copy';
 
   if (singleCopyEligible) {
     const s = kept[0];
     const src = sources[(s.srcIdx ?? 1) - 1] ?? sources[0];
+    const subArgs = config.subtitleMode === 'keep' ? subKeepArg : '-sn';
     const cmd = [
       'ffmpeg -hide_banner -y',
       `-ss ${s.startTime.toFixed(4)}`,
@@ -586,6 +669,7 @@ export function buildExportPlan(params: {
       `-i "${src.filename}"`,
       '-map 0:v:0?',
       muteAudio ? '-an' : `-map 0:a:${aFfIdx}?`,
+      subArgs,
       '-c copy',
       '-avoid_negative_ts make_zero',
       `"${outputPath}"`,
@@ -597,6 +681,7 @@ export function buildExportPlan(params: {
       outputExt,
       outputPath,
       estimatedDuration,
+      targetVideoKbps: null,
       commandString: cmd,
       filterComplex: null,
     };
@@ -608,18 +693,27 @@ export function buildExportPlan(params: {
   const targetW = sources[0]?.width ?? 1920;
   const targetH = sources[0]?.height ?? 1080;
   const includeAudio = !muteAudio && !isImageFmt;
+  const isVaapi = !isImageFmt && config.videoEncoder.endsWith('_vaapi');
+  const targetVideoKbps = !isImageFmt
+    ? computeTargetVideoKbps(config.targetSizeMb, estimatedDuration, includeAudio, config.audioBitrate)
+    : null;
 
   kept.forEach((s, i) => {
     const inIdx = Math.max(0, (s.srcIdx ?? 1) - 1);
+    const srcObj = sources[inIdx] ?? sources[0];
     const vLbl = `v${i}`;
     const vPts = (1 / s.speed).toFixed(5);
+    const burnFilter =
+      config.subtitleMode === 'burn' && !isImageFmt && srcObj?.filename
+        ? `subtitles='${escapeSubtitlesPath(srcObj.filename)}':si=0,`
+        : '';
     const vFilter = [
-      `[${inIdx}:v]trim=start=${s.startTime.toFixed(4)}:end=${s.endTime.toFixed(4)}`,
+      `[${inIdx}:v]${burnFilter}trim=start=${s.startTime.toFixed(4)}:end=${s.endTime.toFixed(4)}`,
       'setpts=PTS-STARTPTS',
       `setpts=${vPts}*PTS`,
       `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`,
       `pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2`,
-      'format=yuv420p',
+      isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p',
     ].join(',') + `[${vLbl}]`;
     stages.push(vFilter);
     concatInputs.push(`[${vLbl}]`);
@@ -641,19 +735,57 @@ export function buildExportPlan(params: {
   }
 
   const filterComplex = stages.join(';');
+  const preInputArgs = isVaapi ? `-vaapi_device ${config.vaapiDevice}` : '';
   const inputsArg = sources.map((s) => `-i "${s.filename}"`).join(' ');
+  const canKeepSubs =
+    config.subtitleMode === 'keep' &&
+    !isImageFmt &&
+    kept.length === 1 &&
+    uniqueSrcs.size === 1 &&
+    Math.abs(kept[0].speed - 1.0) < 0.005;
+  const mapSub = canKeepSubs ? ` ${subKeepArg}` : ' -sn';
   const mapOut =
     kept.length > 1 || includeAudio
       ? includeAudio
-        ? '-map "[vout]" -map "[aout]"'
-        : '-map "[vout]"'
-      : '-map "[v0]"';
+        ? `-map "[vout]" -map "[aout]"${mapSub}`
+        : `-map "[vout]"${mapSub}`
+      : `-map "[v0]"${mapSub}`;
 
-  const encodeArgs = isImageFmt
-    ? `-f ${outputExt}`
-    : config.videoEncoder.endsWith('_vaapi')
-      ? `-vaapi_device ${config.vaapiDevice} -c:v ${config.videoEncoder} -qp ${config.vaapiQp}`
-      : `-c:v ${config.videoEncoder} -crf ${config.videoCrf} -preset ${config.videoPreset} -pix_fmt yuv420p`;
+  const bitrateArgs = targetVideoKbps
+    ? `-b:v ${targetVideoKbps}k -maxrate ${Math.floor(targetVideoKbps * 1.5)}k -bufsize ${Math.floor(targetVideoKbps * 2)}k`
+    : null;
+
+  let encodeArgs: string;
+  const enc = config.videoEncoder;
+  if (isImageFmt) {
+    encodeArgs = `-f ${outputExt}`;
+  } else if (enc.endsWith('_vaapi')) {
+    encodeArgs = bitrateArgs
+      ? `-c:v ${enc} ${bitrateArgs}`
+      : `-c:v ${enc} -qp ${config.vaapiQp}`;
+  } else if (enc.endsWith('_nvenc')) {
+    const nvPreset = mapNvencPreset(config.videoPreset);
+    encodeArgs = bitrateArgs
+      ? `-c:v ${enc} -preset ${nvPreset} -rc vbr ${bitrateArgs} -pix_fmt yuv420p`
+      : `-c:v ${enc} -preset ${nvPreset} -rc vbr -cq ${config.videoCrf} -b:v 0 -pix_fmt yuv420p`;
+  } else if (enc.endsWith('_qsv')) {
+    encodeArgs = bitrateArgs
+      ? `-c:v ${enc} -preset ${config.videoPreset} ${bitrateArgs} -pix_fmt yuv420p`
+      : `-c:v ${enc} -preset ${config.videoPreset} -global_quality ${config.videoCrf} -pix_fmt yuv420p`;
+  } else if (enc.endsWith('_amf')) {
+    encodeArgs = bitrateArgs
+      ? `-c:v ${enc} -rc vbr_peak ${bitrateArgs} -pix_fmt yuv420p`
+      : `-c:v ${enc} -rc cqp -qp_i ${config.videoCrf} -qp_p ${config.videoCrf} -pix_fmt yuv420p`;
+  } else if (enc.endsWith('_videotoolbox')) {
+    const vtQ = clamp(Math.round(100 - config.videoCrf * 1.8), 25, 95);
+    encodeArgs = bitrateArgs
+      ? `-c:v ${enc} ${bitrateArgs} -pix_fmt yuv420p`
+      : `-c:v ${enc} -q:v ${vtQ} -pix_fmt yuv420p`;
+  } else {
+    encodeArgs = bitrateArgs
+      ? `-c:v ${enc} ${bitrateArgs} -preset ${config.videoPreset} -pix_fmt yuv420p`
+      : `-c:v ${enc} -crf ${config.videoCrf} -preset ${config.videoPreset} -pix_fmt yuv420p`;
+  }
 
   const audioArgs = includeAudio
     ? `-c:a ${config.audioEncoder} -b:a ${config.audioBitrate}`
@@ -661,13 +793,16 @@ export function buildExportPlan(params: {
 
   const commandString = [
     'ffmpeg -hide_banner -y',
+    preInputArgs,
     inputsArg,
     `-filter_complex "${filterComplex}"`,
     mapOut,
     encodeArgs,
     audioArgs,
     `"${outputPath}"`,
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return {
     mode: 'Filtergraph',
@@ -676,6 +811,7 @@ export function buildExportPlan(params: {
     outputExt,
     outputPath,
     estimatedDuration,
+    targetVideoKbps,
     commandString,
     filterComplex,
   };
@@ -713,6 +849,12 @@ export function applyConfigToLua(rawLua: string, config: TrimmerConfig): string 
   setStr('help_key', config.helpKey);
   setStr('theme_key', config.themeKey);
   setStr('avoid_overlap_key', config.avoidOverlapKey);
+  setStr('ripple_key', config.rippleKey);
+  setStr('export_mode_key', config.exportModeKey);
+  setStr('osd_pos_key', config.osdPosKey);
+  setStr('size_preset_key', config.sizePresetKey);
+  setStr('subtitle_key', config.subtitleKey);
+  setStr('save_conf_key', config.saveConfKey);
 
   setNum('min_speed', config.minSpeed);
   setNum('max_speed', config.maxSpeed);
@@ -720,6 +862,8 @@ export function applyConfigToLua(rawLua: string, config: TrimmerConfig): string 
   setNum('snap_threshold_sec', config.snapThresholdSec);
   setBool('skip_excluded_in_preview', config.skipExcludedInPreview);
   setBool('avoid_video_overlap', config.avoidVideoOverlap);
+  setBool('ripple_mode', config.rippleMode);
+  setStr('osd_position', config.osdPosition);
   setBool('auto_resolve_portable_bins', config.autoResolvePortableBins);
   setBool('preview_after_export', config.previewAfterExport);
   setBool('disable_dblclick_fullscreen', config.disableDblclickFullscreen);
@@ -729,6 +873,8 @@ export function applyConfigToLua(rawLua: string, config: TrimmerConfig): string 
   setStr('output_format', config.outputFormat);
   setStr('fallback_format', config.fallbackFormat);
   setStr('export_mode', config.exportMode);
+  setStr('subtitle_mode', config.subtitleMode);
+  setNum('target_size_mb', config.targetSizeMb);
   setStr('video_encoder', config.videoEncoder);
   setNum('video_crf', config.videoCrf);
   setStr('video_preset', config.videoPreset);
@@ -765,6 +911,12 @@ export function generateConfFile(config: TrimmerConfig): string {
     `help_key=${config.helpKey}`,
     `theme_key=${config.themeKey}`,
     `avoid_overlap_key=${config.avoidOverlapKey}`,
+    `ripple_key=${config.rippleKey}`,
+    `export_mode_key=${config.exportModeKey}`,
+    `osd_pos_key=${config.osdPosKey}`,
+    `size_preset_key=${config.sizePresetKey}`,
+    `subtitle_key=${config.subtitleKey}`,
+    `save_conf_key=${config.saveConfKey}`,
     '',
     '# Speed & Timeline Behavior',
     `min_speed=${config.minSpeed}`,
@@ -773,6 +925,8 @@ export function generateConfFile(config: TrimmerConfig): string {
     `snap_threshold_sec=${config.snapThresholdSec}`,
     `skip_excluded_in_preview=${yn(config.skipExcludedInPreview)}`,
     `avoid_video_overlap=${yn(config.avoidVideoOverlap)}`,
+    `ripple_mode=${yn(config.rippleMode)}`,
+    `osd_position=${config.osdPosition}`,
     `auto_resolve_portable_bins=${yn(config.autoResolvePortableBins)}`,
     `preview_after_export=${yn(config.previewAfterExport)}`,
     `disable_dblclick_fullscreen=${yn(config.disableDblclickFullscreen)}`,
@@ -783,6 +937,8 @@ export function generateConfFile(config: TrimmerConfig): string {
     `output_format=${config.outputFormat}`,
     `fallback_format=${config.fallbackFormat}`,
     `export_mode=${config.exportMode}`,
+    `subtitle_mode=${config.subtitleMode}`,
+    `target_size_mb=${config.targetSizeMb}`,
     `video_encoder=${config.videoEncoder}`,
     `video_crf=${config.videoCrf}`,
     `video_preset=${config.videoPreset}`,
