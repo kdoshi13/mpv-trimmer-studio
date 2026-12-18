@@ -35,7 +35,7 @@ interface PlatformSetupGuide {
 
 const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
   windows: {
-    normalTitle: '01A. Windows — Normal Installation (System AppData)',
+    normalTitle: 'Windows — Standard Installation',
     normalPath: '%APPDATA%\\mpv\\',
     normalSummary:
       'Use this when mpv and FFmpeg are installed normally (via WinGet, Scoop, or system PATH).',
@@ -51,7 +51,7 @@ const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
       'Press Win+R, open %APPDATA%\\mpv\\, and copy trimmer.lua into scripts\\ plus mpv.conf, input.conf, and script-opts\\trimmer.conf.',
       'Double-click any video file or open with mpv, then press Ctrl+t to open the trimmer.',
     ],
-    portableTitle: '01B. Windows — Portable Folder (No System PATH Required)',
+    portableTitle: 'Windows — Portable Folder',
     portableSummary:
       'Keep mpv.exe, ffmpeg.exe, ffprobe.exe, ffplay.exe, and portable_config\\ together in one folder on any drive or USB.',
     portableTree: `mpv-portable\\
@@ -72,12 +72,12 @@ const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
       'Place portable_config\\ directly beside mpv.exe. trimmer.lua auto-detects FFmpeg binaries via ~~exe_dir/.',
       'Run register-portable-mpv.bat once if you want Windows Explorer double-clicks to launch portable mpv.',
     ],
-    platformTipTitle: '02. Double-Click Video Files & Portable mpv.conf (Windows)',
+    platformTipTitle: 'Double-Click Video Files & Portable Config (Windows)',
     platformTipBody:
       'Windows launches mpv.exe with a different working directory when double-clicking videos. trimmer.lua resolves absolute paths automatically and saves exports beside the source video (or ~~exe_dir/exports).',
   },
   macos: {
-    normalTitle: '01A. macOS — Normal Installation (~/.config/mpv)',
+    normalTitle: 'macOS — Standard Installation',
     normalPath: '~/.config/mpv/',
     normalSummary:
       'Use this with Homebrew or a standard mpv.app install in /Applications when FFmpeg is on your shell PATH.',
@@ -93,7 +93,7 @@ const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
       'Copy trimmer.lua to ~/.config/mpv/scripts/trimmer.lua and put mpv.conf, input.conf, and script-opts/trimmer.conf in ~/.config/mpv/.',
       'Open any video with mpv or mpv.app and press Ctrl+t to launch the visual trimmer.',
     ],
-    portableTitle: '01B. macOS — Portable Folder or Self-Contained mpv.app',
+    portableTitle: 'macOS — Portable Folder or Self-Contained mpv.app',
     portableSummary:
       'Place portable_config/ and the static ffmpeg, ffprobe, and ffplay binaries directly inside mpv.app/Contents/MacOS/ or a portable folder.',
     portableTree: `mpv.app/Contents/MacOS/     (or mpv-portable/)
@@ -113,7 +113,7 @@ const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
       'Make binaries executable and clear macOS Gatekeeper quarantine with the terminal command below.',
       'Place portable_config/ next to mpv; trimmer.lua auto-resolves binaries from ~~exe_dir/ without Homebrew.',
     ],
-    platformTipTitle: '02. macOS Permissions & Gatekeeper Note',
+    platformTipTitle: 'macOS Permissions & Gatekeeper Note',
     platformTipBody:
       'Downloaded static macOS zip binaries are quarantined by Gatekeeper until cleared and marked executable. Also check mpv.conf (keep-open=yes) so finished clips stay open for trimming.',
     platformCommand: {
@@ -122,7 +122,7 @@ const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
     },
   },
   linux: {
-    normalTitle: '01A. Linux — Normal Installation (~/.config/mpv or Flatpak)',
+    normalTitle: 'Linux — Standard Installation or Flatpak',
     normalPath: '~/.config/mpv/',
     normalSummary:
       'Use this with distro packages (apt, dnf, pacman) or Flatpak mpv.',
@@ -139,7 +139,7 @@ const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
       'Copy trimmer.lua into ~/.config/mpv/scripts/ (or ~/.var/app/io.mpv.Mpv/config/mpv/scripts/ for Flatpak) along with mpv.conf, input.conf, and script-opts/trimmer.conf.',
       'For Flatpak sandboxed mpv, drop static ffmpeg, ffprobe, and ffplay inside its config/mpv/bin/ folder if host PATH is isolated.',
     ],
-    portableTitle: '01B. Linux — Portable Folder / USB Setup',
+    portableTitle: 'Linux — Portable Folder Setup',
     portableSummary:
       'Bundle static ffmpeg, ffprobe, ffplay, and portable_config/ beside a portable mpv executable (or launch system mpv with --config-dir).',
     portableTree: `mpv-portable/
@@ -159,7 +159,7 @@ const PLATFORM_GUIDES: Record<PlatformId, PlatformSetupGuide> = {
       'Mark binaries executable (chmod +x) so mpv can spawn ffprobe keyframes and ffmpeg exports.',
       'Run ./mpv video.mp4 (or mpv --config-dir=./portable_config video.mp4); trimmer.lua auto-detects nearby binaries.',
     ],
-    platformTipTitle: '02. Linux Portable Launch & Hardware Acceleration Tip',
+    platformTipTitle: 'Linux Portable Launch Tip',
     platformTipBody:
       'On Linux portable setups using system mpv instead of a standalone mpv binary, pass --config-dir=./portable_config so mpv loads portable_config/ and trimmer.lua resolves binaries beside it.',
     platformCommand: {
@@ -214,38 +214,38 @@ function DownloadEntryList({
   onLiveClick,
 }: DownloadEntryListProps) {
   return (
-    <div className="rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 space-y-3">
+    <div className="space-y-3">
       <div>
-        <h3 className="text-sm font-semibold text-[var(--studio-text-strong)]">{title}</h3>
+        <h3 className="font-display text-sm font-semibold text-[var(--studio-text-strong)]">
+          {title}
+        </h3>
         <p className="mt-0.5 text-xs text-[var(--studio-muted)]">{subtitle}</p>
       </div>
-      <div className="space-y-2.5">
+      <div className="divide-y divide-[var(--studio-border)] border-y border-[var(--studio-border)]">
         {entries.map((entry) => {
           const { href, tag, isDirectAsset } = resolveEntryDownloadUrl(entry, releases);
           const isResolving = resolvingId === entry.id;
           return (
             <div
               key={entry.id}
-              className="flex flex-col gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] p-3 sm:flex-row sm:items-center sm:justify-between"
+              className="flex flex-col gap-2.5 py-3 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-semibold text-[var(--studio-text-strong)]">
-                    {entry.label}
-                  </span>
-                  <span className="rounded bg-[var(--studio-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--studio-subtle)]">
-                    {entry.arch}
-                  </span>
-                  <span className="rounded bg-[var(--studio-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--studio-muted)]">
-                    {entry.format}
-                  </span>
+                <div className="text-xs font-semibold text-[var(--studio-text-strong)]">
+                  {entry.label}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--studio-muted)]">
+                  <span>{entry.arch}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{entry.format}</span>
                   {tag && (
-                    <span className="rounded border border-[var(--studio-accent)]/40 bg-[var(--studio-accent)]/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--studio-accent)]">
-                      {tag}
-                    </span>
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-[var(--studio-accent)]">{tag}</span>
+                    </>
                   )}
                 </div>
-                <p className="text-[11.5px] leading-snug text-[var(--studio-muted)]">
+                <p className="text-xs leading-snug text-[var(--studio-muted)]">
                   {entry.note}
                 </p>
               </div>
@@ -255,7 +255,7 @@ function DownloadEntryList({
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(e) => onLiveClick(e, entry)}
-                className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                   entry.recommended
                     ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)]'
                     : 'border border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-text)] hover:border-[var(--studio-muted)]'
@@ -398,11 +398,11 @@ export function InstallGuide({ config }: InstallGuideProps) {
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Full-width Platform Downloads Card */}
-      <section className="lg:col-span-12 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-5">
+      <section className="lg:col-span-12 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-              00. Download Latest mpv &amp; FFmpeg (Always Up-to-Date)
+            <h2 className="font-display text-base font-semibold text-[var(--studio-text-strong)]">
+              Download mpv &amp; FFmpeg
             </h2>
             <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
               Every link resolves dynamically to the newest upstream build or rolling server redirect whenever clicked.
@@ -413,7 +413,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
             <div
               role="tablist"
               aria-label="Operating System"
-              className="inline-flex rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-0.5"
+              className="inline-flex rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-1"
             >
               {PLATFORM_ORDER.map((id) => {
                 const active = platform === id;
@@ -424,7 +424,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setPlatform(id)}
-                    className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] font-semibold'
                         : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
@@ -440,7 +440,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
               type="button"
               onClick={() => void refreshReleases()}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] disabled:opacity-60 whitespace-nowrap"
               title="Re-fetch latest release tags from GitHub"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -449,7 +449,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <DownloadEntryList
             title={`mpv Player (${activeDownloads.label})`}
             subtitle="Live-resolved from official mpv-player/mpv & rolling maintainer mirrors"
@@ -468,30 +468,30 @@ export function InstallGuide({ config }: InstallGuideProps) {
           />
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 border-t border-[var(--studio-border)] pt-4 md:grid-cols-2">
           {activeDownloads.packageManagers.map((pm) => {
             const copyKey = `pm-${platform}-${pm.label}`;
             return (
               <div
                 key={copyKey}
-                className="flex items-center justify-between gap-3 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2.5"
+                className="flex items-center justify-between gap-3 py-1"
               >
                 <div className="min-w-0">
-                  <div className="text-[11px] font-medium text-[var(--studio-muted)]">
+                  <div className="text-xs font-medium text-[var(--studio-muted)]">
                     {pm.label}
                   </div>
-                  <code className="block truncate font-mono text-xs text-[var(--studio-text)]">
+                  <code className="mt-0.5 block truncate font-mono text-xs text-[var(--studio-text)]">
                     {pm.command}
                   </code>
                 </div>
                 <button
                   type="button"
                   onClick={() => copyText(copyKey, pm.command)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)]"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
                 >
                   {copiedId === copyKey ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
                       Copied
                     </>
                   ) : (
@@ -508,50 +508,54 @@ export function InstallGuide({ config }: InstallGuideProps) {
       </section>
 
       <div className="lg:col-span-6 space-y-6">
-        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-              {activeGuide.normalTitle}
-            </h2>
-            <code className="rounded bg-[var(--studio-bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--studio-accent)] border border-[var(--studio-border)]">
-              {activeGuide.normalPath}
-            </code>
+        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] overflow-hidden">
+          <div className="p-6 space-y-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-display text-base font-semibold text-[var(--studio-text-strong)]">
+                {activeGuide.normalTitle}
+              </h2>
+              <code className="font-mono text-xs text-[var(--studio-accent)]">
+                {activeGuide.normalPath}
+              </code>
+            </div>
+            <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
+              {activeGuide.normalSummary}
+            </p>
           </div>
-          <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
-            {activeGuide.normalSummary}
-          </p>
-          <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-xs leading-6 text-[var(--studio-text)]">
+          <pre className="overflow-x-auto border-y border-[var(--studio-border)] bg-[var(--studio-stage)] px-6 py-4 font-mono text-xs leading-6 text-[var(--studio-text)]">
             {activeGuide.normalTree}
           </pre>
-          <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed text-[var(--studio-subtle)]">
+          <ol className="list-decimal list-inside space-y-1.5 p-6 text-xs leading-relaxed text-[var(--studio-subtle)]">
             {activeGuide.normalSteps.map((step) => (
               <li key={step}>{step}</li>
             ))}
           </ol>
         </section>
 
-        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
-          <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-            {activeGuide.portableTitle}
-          </h2>
-          <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
-            {activeGuide.portableSummary}
-          </p>
-          <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-xs leading-6 text-[var(--studio-text)]">
+        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] overflow-hidden">
+          <div className="p-6 space-y-2">
+            <h2 className="font-display text-base font-semibold text-[var(--studio-text-strong)]">
+              {activeGuide.portableTitle}
+            </h2>
+            <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
+              {activeGuide.portableSummary}
+            </p>
+          </div>
+          <pre className="overflow-x-auto border-y border-[var(--studio-border)] bg-[var(--studio-stage)] px-6 py-4 font-mono text-xs leading-6 text-[var(--studio-text)]">
             {activeGuide.portableTree}
           </pre>
-          <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed text-[var(--studio-subtle)]">
+          <ol className="list-decimal list-inside space-y-1.5 p-6 text-xs leading-relaxed text-[var(--studio-subtle)]">
             {activeGuide.portableSteps.map((step) => (
               <li key={step}>{step}</li>
             ))}
           </ol>
         </section>
 
-        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-6">
             <div>
-              <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-                Automated Configuration Script ({autoScriptName})
+              <h2 className="font-display text-base font-semibold text-[var(--studio-text-strong)]">
+                Automated Setup Script ({autoScriptName})
               </h2>
               <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
                 Automatically backs up existing configs and installs Normal, Portable, or Flatpak setups
@@ -561,11 +565,11 @@ export function InstallGuide({ config }: InstallGuideProps) {
               <button
                 type="button"
                 onClick={() => copyText('autoscript', autoScriptContent)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
               >
                 {copiedId === 'autoscript' ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
                     Copied
                   </>
                 ) : (
@@ -580,7 +584,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
                 onClick={() =>
                   downloadTextFile(autoScriptName, autoScriptContent, platform === 'windows')
                 }
-                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-2.5 py-1 text-xs font-semibold text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5" />
                 Download {autoScriptName}
@@ -588,23 +592,23 @@ export function InstallGuide({ config }: InstallGuideProps) {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2.5">
+          <div className="flex items-center justify-between gap-3 border-t border-[var(--studio-border)] px-6 py-3">
             <div className="min-w-0">
-              <div className="text-[11px] font-medium text-[var(--studio-muted)]">
+              <div className="text-xs font-medium text-[var(--studio-muted)]">
                 Run inside the extracted release folder or repository
               </div>
-              <code className="block truncate font-mono text-xs text-[var(--studio-text)]">
+              <code className="mt-0.5 block truncate font-mono text-xs text-[var(--studio-text)]">
                 {autoScriptRunCmd}
               </code>
             </div>
             <button
               type="button"
               onClick={() => copyText('autoscript-cmd', autoScriptRunCmd)}
-              className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)]"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
             >
               {copiedId === 'autoscript-cmd' ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
                   Copied
                 </>
               ) : (
@@ -616,75 +620,77 @@ export function InstallGuide({ config }: InstallGuideProps) {
             </button>
           </div>
 
-          <pre className="max-h-64 overflow-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-[11px] leading-5 text-[var(--studio-subtle)]">
+          <pre className="max-h-64 overflow-auto border-t border-[var(--studio-border)] bg-[var(--studio-stage)] px-6 py-4 font-mono text-[11px] leading-5 text-[var(--studio-subtle)]">
             {autoScriptContent}
           </pre>
         </section>
 
-        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-              {activeGuide.platformTipTitle}
-            </h2>
-            {platform === 'windows' && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => copyText('bat', WINDOWS_REGISTER_BAT)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
-                >
-                  {copiedId === 'bat' ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
-                      Copy .bat
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={downloadBat}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-2.5 py-1 text-xs font-semibold text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Download .bat
-                </button>
-              </div>
-            )}
+        <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] overflow-hidden">
+          <div className="p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-base font-semibold text-[var(--studio-text-strong)]">
+                {activeGuide.platformTipTitle}
+              </h2>
+              {platform === 'windows' && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => copyText('bat', WINDOWS_REGISTER_BAT)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
+                  >
+                    {copiedId === 'bat' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                        Copy .bat
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadBat}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download .bat
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
+              {activeGuide.platformTipBody}
+            </p>
           </div>
 
-          <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
-            {activeGuide.platformTipBody}
-          </p>
-
           {platform === 'windows' && (
-            <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-[11.5px] leading-5 text-[var(--studio-subtle)]">
+            <pre className="overflow-x-auto border-t border-[var(--studio-border)] bg-[var(--studio-stage)] px-6 py-4 font-mono text-[11.5px] leading-5 text-[var(--studio-subtle)]">
               {WINDOWS_REGISTER_BAT}
             </pre>
           )}
 
           {activeGuide.platformCommand && (
-            <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-3 border-t border-[var(--studio-border)] px-6 py-3.5">
               <div className="min-w-0">
-                <div className="text-[11px] font-medium text-[var(--studio-muted)]">
+                <div className="text-xs font-medium text-[var(--studio-muted)]">
                   {activeGuide.platformCommand.label}
                 </div>
-                <code className="block truncate font-mono text-xs text-[var(--studio-text)]">
+                <code className="mt-0.5 block truncate font-mono text-xs text-[var(--studio-text)]">
                   {activeGuide.platformCommand.command}
                 </code>
               </div>
               <button
                 type="button"
                 onClick={() => copyText('platform-cmd', activeGuide.platformCommand!.command)}
-                className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)]"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] hover:border-[var(--studio-muted)] whitespace-nowrap"
               >
                 {copiedId === 'platform-cmd' ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
                     Copied
                   </>
                 ) : (
@@ -697,19 +703,19 @@ export function InstallGuide({ config }: InstallGuideProps) {
             </div>
           )}
 
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between">
+          <div className="border-t border-[var(--studio-border)]">
+            <div className="flex items-center justify-between px-6 py-3">
               <span className="text-xs font-medium text-[var(--studio-text)]">
                 Recommended mpv.conf (keeps window open at clip end)
               </span>
               <button
                 type="button"
                 onClick={() => copyText('mpvconf', PORTABLE_MPV_CONF)}
-                className="inline-flex items-center gap-1 text-xs text-[var(--studio-muted)] hover:text-[var(--studio-text)]"
+                className="inline-flex items-center gap-1 text-xs text-[var(--studio-muted)] hover:text-[var(--studio-text)] whitespace-nowrap"
               >
                 {copiedId === 'mpvconf' ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
                     Copied
                   </>
                 ) : (
@@ -720,7 +726,7 @@ export function InstallGuide({ config }: InstallGuideProps) {
                 )}
               </button>
             </div>
-            <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-3 font-mono text-xs leading-5 text-[var(--studio-subtle)]">
+            <pre className="overflow-x-auto border-t border-[var(--studio-border)] bg-[var(--studio-stage)] px-6 py-4 font-mono text-xs leading-5 text-[var(--studio-subtle)]">
               {PORTABLE_MPV_CONF}
             </pre>
           </div>
@@ -730,8 +736,8 @@ export function InstallGuide({ config }: InstallGuideProps) {
       {/* Right Keybindings Reference Table */}
       <div className="lg:col-span-6 space-y-6">
         <div className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)]">
-          <div className="border-b border-[var(--studio-border)] px-5 py-4">
-            <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
+          <div className="border-b border-[var(--studio-border)] px-6 py-4">
+            <h2 className="font-display text-base font-semibold text-[var(--studio-text-strong)]">
               Keybind Lifecycle Reference
             </h2>
             <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
@@ -743,21 +749,21 @@ export function InstallGuide({ config }: InstallGuideProps) {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--studio-border)] text-[var(--studio-muted)]">
-                  <th className="px-5 py-3 font-medium">Key</th>
+                  <th className="px-6 py-3 font-medium">Key</th>
                   <th className="px-3 py-3 font-medium">Scope</th>
-                  <th className="px-5 py-3 font-medium">Action</th>
+                  <th className="px-6 py-3 font-medium">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--studio-border)]">
                 {hotkeys.map((row) => (
                   <tr key={row.key} className="hover:bg-[var(--studio-surface-2)]/70">
-                    <td className="px-5 py-2.5 font-mono font-semibold text-[var(--studio-accent)] whitespace-nowrap">
+                    <td className="px-6 py-2.5 font-mono font-semibold text-[var(--studio-accent)] whitespace-nowrap">
                       {row.key}
                     </td>
                     <td className="px-3 py-2.5 text-[var(--studio-muted)] whitespace-nowrap">
                       {row.scope}
                     </td>
-                    <td className="px-5 py-2.5 text-[var(--studio-text)]">{row.action}</td>
+                    <td className="px-6 py-2.5 text-[var(--studio-text)]">{row.action}</td>
                   </tr>
                 ))}
               </tbody>
@@ -766,8 +772,8 @@ export function InstallGuide({ config }: InstallGuideProps) {
         </div>
 
         <section className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-6 space-y-3">
-          <h2 className="text-base font-semibold text-[var(--studio-text-strong)]">
-            03. Smart Export & Portable Binary Resolution Order
+          <h2 className="font-display text-base font-semibold text-[var(--studio-text-strong)]">
+            Smart Export &amp; Portable Binary Resolution
           </h2>
           <ol className="list-decimal list-inside space-y-2 text-sm text-[var(--studio-subtle)]">
             <li>

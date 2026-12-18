@@ -58,7 +58,7 @@ export function SourceInspector({ luaSource, onDownload }: SourceInspectorProps)
       <aside className="lg:col-span-3">
         <div className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)] p-4">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-[var(--studio-text-strong)]">
+            <h2 className="font-display text-sm font-semibold text-[var(--studio-text-strong)]">
               Script Modules
             </h2>
             <span className="font-mono tabular-nums text-xs text-[var(--studio-muted)]">
@@ -117,11 +117,11 @@ export function SourceInspector({ luaSource, onDownload }: SourceInspectorProps)
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap shrink-0"
             >
               {copied ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
                   Copied
                 </>
               ) : (
@@ -135,7 +135,7 @@ export function SourceInspector({ luaSource, onDownload }: SourceInspectorProps)
             <button
               type="button"
               onClick={onDownload}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--studio-accent-fg)] transition-colors hover:bg-[var(--studio-accent-hover)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--studio-accent)] px-4 py-2 text-xs font-semibold text-[var(--studio-accent-fg)] transition-colors hover:bg-[var(--studio-accent-hover)] whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
               Download
@@ -145,7 +145,7 @@ export function SourceInspector({ luaSource, onDownload }: SourceInspectorProps)
 
         <div
           ref={codeContainerRef}
-          className="max-h-[72vh] overflow-auto bg-[var(--studio-bg)] p-4 font-mono text-xs leading-6"
+          className="max-h-[72vh] overflow-auto bg-[var(--studio-stage)] p-4 font-mono text-xs leading-6"
         >
           {lines.map((line, idx) => {
             const lineNum = idx + 1;

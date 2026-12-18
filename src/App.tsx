@@ -16,10 +16,10 @@ import { InstallGuide } from './components/InstallGuide';
 type TabId = 'simulator' | 'source' | 'config' | 'install';
 
 const NAV_TABS: Array<{ id: TabId; label: string }> = [
-  { id: 'simulator', label: 'Interactive Simulator' },
-  { id: 'source', label: 'trimmer.lua Source' },
-  { id: 'config', label: 'Options Config' },
-  { id: 'install', label: 'Install Guide' },
+  { id: 'simulator', label: 'Simulator' },
+  { id: 'source', label: 'Source' },
+  { id: 'config', label: 'Options' },
+  { id: 'install', label: 'Install' },
 ];
 
 const THEME_STORAGE_KEY = 'mpv-trimmer-theme';
@@ -45,6 +45,8 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.classList.toggle('dark', !palette.isLight);
+    root.style.colorScheme = palette.isLight ? 'light' : 'dark';
     root.style.setProperty('--studio-bg', palette.webBg);
     root.style.setProperty('--studio-stage', palette.webStageBg);
     root.style.setProperty('--studio-surface', palette.webSurface);
@@ -91,23 +93,23 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[var(--studio-bg)] text-[var(--studio-text)] transition-colors duration-200">
-      {/* Top Bar: 1-row, 3 zones */}
-      <header className="sticky top-0 z-30 border-b border-[var(--studio-border)] bg-[var(--studio-bg)]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-6 px-6 py-3.5">
+      {/* Strict 3-Zone Top Bar */}
+      <header className="md:sticky md:top-0 z-30 border-b border-[var(--studio-border)] bg-[var(--studio-bg)]/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-8 px-6 py-3.5">
           <a
             href="#simulator"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab('simulator');
             }}
-            className="text-base font-bold tracking-tight text-[var(--studio-text-strong)] whitespace-nowrap shrink-0"
+            className="font-display text-base font-bold tracking-tight text-[var(--studio-text-strong)] whitespace-nowrap shrink-0"
           >
             mpv Trimmer Studio
           </a>
 
           <nav
             aria-label="Primary navigation"
-            className="flex items-center gap-6 overflow-x-auto text-sm font-medium"
+            className="flex items-center gap-7 overflow-x-auto text-sm font-medium"
           >
             {NAV_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
@@ -116,10 +118,11 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`py-1 transition-colors duration-150 whitespace-nowrap shrink-0 border-b-2 ${
                     isActive
                       ? 'border-[var(--studio-accent)] text-[var(--studio-text-strong)]'
-                      : 'border-transparent text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                      : 'border-transparent text-[var(--studio-muted)] hover:text-[var(--studio-text)] hover:border-[var(--studio-border)]'
                   }`}
                 >
                   {tab.label}
@@ -128,53 +131,24 @@ export default function App() {
             })}
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <label className="sr-only" htmlFor="studio-theme-select">
-              Theme
-            </label>
-            <div className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: palette.osdAccent }}
-                aria-hidden="true"
-              />
-              <select
-                id="studio-theme-select"
-                value={config.theme}
-                onChange={(e) => setTheme(e.target.value as ThemeId)}
-                className="bg-transparent text-xs font-medium text-[var(--studio-text)] focus:outline-none cursor-pointer"
-                title="Change Studio & OSD theme"
-              >
-                {THEME_ORDER.map((id) => (
-                  <option
-                    key={id}
-                    value={id}
-                    style={{
-                      backgroundColor: palette.webSurface,
-                      color: palette.webText,
-                    }}
-                  >
-                    {THEME_PRESETS[id].label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleDownloadLua}
-              className="rounded-md bg-[var(--studio-accent)] px-4 py-2 text-xs font-semibold text-[var(--studio-accent-fg)] transition-colors hover:bg-[var(--studio-accent-hover)] whitespace-nowrap shrink-0"
-            >
-              Download trimmer.lua
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleDownloadLua}
+            className="rounded-md bg-[var(--studio-accent)] px-4 py-2 text-xs font-semibold text-[var(--studio-accent-fg)] transition-colors duration-150 hover:bg-[var(--studio-accent-hover)] whitespace-nowrap shrink-0"
+          >
+            Download Script
+          </button>
         </div>
       </header>
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-[1400px] px-6 py-6">
+      <main className="mx-auto max-w-[1360px] px-6 py-6">
         {activeTab === 'simulator' && (
-          <MpvSimulator config={config} onCycleTheme={cycleTheme} />
+          <MpvSimulator
+            config={config}
+            onSelectTheme={setTheme}
+            onCycleTheme={cycleTheme}
+          />
         )}
         {activeTab === 'source' && (
           <SourceInspector luaSource={customizedLua} onDownload={handleDownloadLua} />

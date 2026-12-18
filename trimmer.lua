@@ -62,6 +62,7 @@ local opts = {
     help_key          = "h",
     theme_key         = "c",
     speed_key         = "x",
+    avoid_overlap_key = "o",
 
     -- Speed controls
     min_speed         = 0.25,
@@ -71,6 +72,7 @@ local opts = {
     snap_to_keyframes        = true,
     snap_threshold_sec       = 0.75,
     skip_excluded_in_preview = true,
+    avoid_video_overlap      = false,
     min_section_duration     = 0.05,
     wheel_seek_step          = 1.0,     -- Seconds per mouse-wheel tick when editor is open
     auto_resolve_portable_bins = true,  -- Auto-find ffmpeg/ffprobe/ffplay next to mpv
@@ -97,7 +99,8 @@ local opts = {
     -- Visual theme (presets: amber | cyan | emerald | violet | crimson | light, or custom ASS BGR hex: BBGGRR)
     theme              = "amber",
     ui_scale           = 1.0,           -- Overall UI scale multiplier (0.5 - 2.5)
-    font_name          = "sans-serif",
+    font_name          = "DejaVu Sans Mono",
+    debug_layout       = false,
     panel_bg           = "18130E",      -- Deep slate
     panel_alpha        = "18",          -- Hex alpha (00 = opaque, FF = transparent)
     panel_border       = "3A3128",
@@ -223,28 +226,87 @@ apply_theme_preset(opts.theme, true)
 local REF_W = 1280
 local REF_H = 720
 
+local TIER_ORDER = { "full", "compact", "mini" }
+
+local TIER_SPECS = {
+    full = {
+        H_header       = 40,
+        H_ruler        = 22,
+        H_tl           = 56,
+        btn_h          = 26,
+        gap            = 6,
+        gap_tl_actions = 6,
+        cols           = 7,
+        font_sz        = 17,
+        pad_x          = 16,
+        pad_top        = 2,
+        pad_bottom     = 12,
+        right_col_w    = 336,
+        ticks          = 12,
+    },
+    compact = {
+        H_header       = 34,
+        H_ruler        = 18,
+        H_tl           = 44,
+        btn_h          = 22,
+        gap            = 5,
+        gap_tl_actions = 4,
+        cols           = 6,
+        font_sz        = 15,
+        pad_x          = 12,
+        pad_top        = 2,
+        pad_bottom     = 7,
+        right_col_w    = 270,
+        ticks          = 10,
+    },
+    mini = {
+        H_header       = 28,
+        H_ruler        = 14,
+        H_tl           = 36,
+        btn_h          = 18,
+        gap            = 4,
+        gap_tl_actions = 2,
+        cols           = 4,
+        font_sz        = 13,
+        pad_x          = 8,
+        pad_top        = 2,
+        pad_bottom     = 6,
+        right_col_w    = 190,
+        ticks          = 8,
+    },
+}
+
 local LAYOUT = {
     tier         = "full",
     tight_h      = false,
-    panel_x      = 30,
-    panel_y      = 498,
-    panel_w      = 1220,
-    panel_h      = 206,
+    panel_x      = 16,
+    panel_y      = 500,
+    panel_w      = 1248,
+    panel_h      = 208,
 
-    track_x      = 48,
-    track_w      = 1184,
+    track_x      = 32,
+    track_w      = 1216,
     row_info_y   = 510,
-    info_h       = 22,
-    ruler_y      = 536,
-    ruler_h      = 18,
-    timeline_y   = 556,
-    timeline_h   = 48,
+    info_h       = 40,
+    ruler_y      = 550,
+    ruler_h      = 22,
+    timeline_y   = 572,
+    timeline_h   = 56,
 
-    ctrl_y       = 612,
-    btn_h        = 36,
-    row_gap      = 8,
+    ctrl_y       = 628,
+    h_actions    = 70,
+    btn_h        = 26,
+    btn_w        = 171,
+    cols         = 7,
+    row_gap      = 6,
     btn_gap      = 6,
     btn_rows     = 2,
+    font_sz      = 17,
+    right_col_w  = 320,
+    ticks        = 12,
+    status_y     = 0,
+    status_h     = 26,
+    has_status   = false,
 
     handle_hit_w = 9,
 }
@@ -292,11 +354,13 @@ local state = {
     snap_keyframes     = opts.snap_to_keyframes,
 
     -- Preview behavior
-    skip_excluded       = opts.skip_excluded_in_preview,
-    loop_active         = false,
-    pre_editor_speed    = 1.0,
-    pre_window_dragging = true,
-    last_skip_time      = 0,
+    skip_excluded           = opts.skip_excluded_in_preview,
+    avoid_overlap           = opts.avoid_video_overlap,
+    pre_video_margin_bottom = nil,
+    loop_active             = false,
+    pre_editor_speed        = 1.0,
+    pre_window_dragging     = true,
+    last_skip_time          = 0,
 
     -- Video, Audio & Export
     has_video          = true,
@@ -328,6 +392,8 @@ local state = {
     pending_seek_t     = nil,
     seek_flush_timer   = nil,
     hitboxes           = {},
+    layout_boxes       = {},
+    action_page        = 1,
     speed_input_active = false,
     speed_input_buf    = "",
 
@@ -587,11 +653,51 @@ local function format_speed(spd)
     return string.format("%.2fx", spd)
 end
 
+local function utf8_next_idx(s, idx)
+    local b = string.byte(s, idx)
+    if not b then return idx end
+    if b < 128 then return idx + 1 end
+    if b < 224 then return idx + 2 end
+    if b < 240 then return idx + 3 end
+    return idx + 4
+end
+
+local function utf8_chars(s)
+    local chars = {}
+    local i = 1
+    local len = #s
+    while i <= len do
+        local nxt = utf8_next_idx(s, i)
+        table.insert(chars, string.sub(s, i, math.min(len, nxt - 1)))
+        i = nxt
+    end
+    return chars
+end
+
+local function measure_mono_px(str, font_size)
+    if not str or str == "" then return 0 end
+    local chars = utf8_chars(str)
+    return #chars * (font_size * 0.60)
+end
+
+local function truncate_ellipsis_px(str, max_px, font_size)
+    if not str or str == "" then return "" end
+    local chars = utf8_chars(str)
+    local char_px = math.max(1, font_size * 0.60)
+    if (#chars * char_px) <= max_px then
+        return str
+    end
+    local keep = math.max(1, math.floor(max_px / char_px) - 1)
+    if keep >= #chars then return str end
+    return table.concat(chars, "", 1, keep) .. "…"
+end
+
 local function truncate_text(str, max_len)
     if not str then return "" end
     if max_len < 5 then max_len = 5 end
-    if #str <= max_len then return str end
-    return "..." .. string.sub(str, #str - max_len + 4)
+    local chars = utf8_chars(str)
+    if #chars <= max_len then return str end
+    return "…" .. table.concat(chars, "", #chars - max_len + 2, #chars)
 end
 
 local function compute_canvas()
@@ -604,93 +710,140 @@ local function compute_canvas()
     if oh <= 0 then oh = REF_H end
 
     local user_scale = clamp(tonumber(opts.ui_scale) or 1.0, 0.5, 2.5)
-    local hidpi      = clamp(mp.get_property_number("display-hidpi-scale", 1.0) or 1.0, 1.0, 3.0)
-    local ref_scale  = math.min(ow / REF_W, oh / REF_H) * user_scale
+    local scale = user_scale
+    if ow > REF_W and oh > REF_H then
+        scale = math.min(ow / REF_W, oh / REF_H) * user_scale
+    end
+    scale = clamp(scale, 0.5, 3.0)
 
-    -- Keep text and buttons crisp & clickable on small windows (including 125%/150%/200% HiDPI)
-    -- instead of shrinking to unreadable text, while guaranteeing the dock fits inside tiny windows.
-    local scale = math.max(ref_scale, 0.90 * hidpi * user_scale)
-    local max_scale_w = ow / 330
-    local max_scale_h = oh / 215
-    local fit_limit = math.min(max_scale_w, max_scale_h)
-    scale = math.min(scale, math.max(0.35, fit_limit))
-
-    local cw = math.max(240, math.floor(ow / scale + 0.5))
-    local ch = math.max(190, math.floor(oh / scale + 0.5))
+    local cw = math.max(320, math.floor(ow / scale + 0.5))
+    local ch = math.max(160, math.floor(oh / scale + 0.5))
     return cw, ch, ow, oh, scale
 end
 
-local function compute_layout()
-    local cw, ch, ow, oh, scale = compute_canvas()
+local function compute_tier_panel_h(spec, include_status)
+    local h_actions = 2 * spec.btn_h + 3 * spec.gap
+    local base_h = spec.H_header + spec.H_ruler + spec.H_tl + (spec.gap_tl_actions or 0) + h_actions + spec.pad_top + spec.pad_bottom
+    if include_status then
+        return base_h + spec.btn_h + spec.gap, h_actions
+    end
+    return base_h, h_actions
+end
+
+local function compute_layout(opt_w, opt_h)
+    local cw, ch, ow, oh, scale
+    if opt_w and opt_h then
+        cw, ch, ow, oh, scale = opt_w, opt_h, opt_w, opt_h, 1.0
+    else
+        cw, ch, ow, oh, scale = compute_canvas()
+    end
+
     state.canvas_w = cw
     state.canvas_h = ch
     state.osd_w    = ow
     state.osd_h    = oh
     state.ui_scale = scale
 
-    local margin_x = cw < 560 and 8 or (cw < 960 and 12 or 24)
-    local margin_y = ch < 320 and 6 or (ch < 500 and 10 or 16)
-    local max_panel_w = 1220
-    local panel_w = math.min(cw - margin_x * 2, max_panel_w)
-    if panel_w < 240 then panel_w = math.max(200, cw - 8) end
-    local panel_x = math.floor((cw - panel_w) / 2)
-
-    local tier = "full"
-    if panel_w < 580 then
-        tier = "mini"
-    elseif panel_w < 960 then
-        tier = "compact"
+    local has_status = (state.export_status ~= nil)
+    local tier_idx = 1
+    if cw < 760 then
+        tier_idx = 3
+    elseif cw < 1120 then
+        tier_idx = 2
     end
 
-    local pad_x   = tier == "mini" and 8 or (tier == "compact" and 12 or 18)
-    local tight_h = (ch < 330)
-    local pad_y   = tight_h and 7 or (tier == "mini" and 9 or 12)
+    local tier = TIER_ORDER[tier_idx]
+    local spec = TIER_SPECS[tier]
+    local panel_h, h_actions = compute_tier_panel_h(spec, has_status)
 
-    local info_h     = tight_h and 17 or (tier == "mini" and 19 or 22)
-    local ruler_h    = tight_h and 13 or (tier == "full" and 18 or 15)
-    local timeline_h = tight_h and 32 or (tier == "full" and 48 or (tier == "compact" and 40 or 36))
-    local btn_h      = tight_h and 26 or (tier == "full" and 36 or (tier == "compact" and 32 or 30))
-    local row_gap    = tight_h and 4 or (tier == "full" and 8 or 6)
-    local btn_gap    = tier == "mini" and 4 or (tier == "compact" and 5 or 6)
-    local btn_rows   = (tier == "mini") and 3 or 2
+    -- Step tier down if window height cannot accommodate panel + 24px vertical breathing room
+    while tier_idx < #TIER_ORDER and (ch - panel_h - 24) < 0 do
+        tier_idx = tier_idx + 1
+        tier = TIER_ORDER[tier_idx]
+        spec = TIER_SPECS[tier]
+        panel_h, h_actions = compute_tier_panel_h(spec, has_status)
+    end
 
-    local panel_h = pad_y * 2
-        + info_h + 4
-        + ruler_h + 2
-        + timeline_h + row_gap
-        + btn_rows * btn_h + (btn_rows - 1) * row_gap
+    local margin_x = tier == "mini" and 8 or (tier == "compact" and 12 or 16)
+    local margin_y = tier == "mini" and 8 or 12
+    local panel_w = math.min(cw - margin_x * 2, 1248)
+    if panel_w < 280 then panel_w = math.max(240, cw - 8) end
+    local panel_x = math.floor((cw - panel_w) / 2)
     local panel_y = math.max(margin_y, ch - panel_h - margin_y)
 
-    local track_x    = panel_x + pad_x
-    local track_w    = math.max(120, panel_w - pad_x * 2)
-    local row_info_y = panel_y + pad_y
-    local ruler_y    = row_info_y + info_h + 4
-    local timeline_y = ruler_y + ruler_h + 2
-    local ctrl_y     = timeline_y + timeline_h + row_gap
+    local pad_x   = spec.pad_x
+    local track_x = panel_x + pad_x
+    local track_w = math.max(120, panel_w - pad_x * 2)
+
+    local header_y   = panel_y + spec.pad_top
+    local ruler_y    = header_y + spec.H_header
+    local timeline_y = ruler_y + spec.H_ruler
+    local actions_y  = timeline_y + spec.H_tl + (spec.gap_tl_actions or 0)
+    local status_y   = actions_y + h_actions
+
+    local cols  = spec.cols
+    local gap   = spec.gap
+    local btn_w = math.max(24, math.floor((panel_w - (cols + 1) * gap) / cols))
+    local right_col_w = math.min(spec.right_col_w, math.floor(track_w * 0.46))
 
     LAYOUT = {
         tier         = tier,
-        tight_h      = tight_h,
+        tight_h      = (ch - panel_h - 24) < 0,
         panel_x      = panel_x,
         panel_y      = panel_y,
         panel_w      = panel_w,
         panel_h      = panel_h,
+
         track_x      = track_x,
         track_w      = track_w,
-        row_info_y   = row_info_y,
-        info_h       = info_h,
+        row_info_y   = header_y,
+        info_h       = spec.H_header,
         ruler_y      = ruler_y,
-        ruler_h      = ruler_h,
+        ruler_h      = spec.H_ruler,
         timeline_y   = timeline_y,
-        timeline_h   = timeline_h,
-        ctrl_y       = ctrl_y,
-        btn_h        = btn_h,
-        row_gap      = row_gap,
-        btn_gap      = btn_gap,
-        btn_rows     = btn_rows,
+        timeline_h   = spec.H_tl,
+
+        ctrl_y       = actions_y,
+        h_actions    = h_actions,
+        btn_h        = spec.btn_h,
+        btn_w        = btn_w,
+        cols         = cols,
+        row_gap      = gap,
+        btn_gap      = gap,
+        btn_rows     = 2,
+        font_sz      = spec.font_sz,
+        right_col_w  = right_col_w,
+        ticks        = spec.ticks,
+        has_status   = has_status,
+        status_y     = status_y,
+        status_h     = spec.btn_h,
+
         handle_hit_w = tier == "mini" and 8 or 9,
     }
     return LAYOUT
+end
+
+local function sync_video_margin(force_restore)
+    if force_restore or not state.active or not state.avoid_overlap then
+        if state.pre_video_margin_bottom ~= nil then
+            local restore_val = state.pre_video_margin_bottom
+            state.pre_video_margin_bottom = nil
+            pcall(mp.set_property_number, "video-margin-ratio-bottom", restore_val)
+        end
+        return
+    end
+    if state.pre_video_margin_bottom == nil then
+        local ok, cur = pcall(mp.get_property_number, "video-margin-ratio-bottom", 0)
+        state.pre_video_margin_bottom = (ok and type(cur) == "number") and cur or 0
+    end
+    local dock_top = math.max(0, (LAYOUT.panel_y or state.canvas_h) - 4)
+    local target = clamp((state.canvas_h - dock_top) / math.max(1, state.canvas_h), 0, 0.65)
+    target = math.floor(target * 1000 + 0.5) / 1000
+    local ok_cur, cur_val = pcall(mp.get_property_number, "video-margin-ratio-bottom", 0)
+    local cur_num = (ok_cur and type(cur_val) == "number") and cur_val or 0
+    if math.abs(cur_num - target) > 0.002 then
+        pcall(mp.set_property_number, "video-margin-ratio-bottom", target)
+    end
 end
 
 local function get_timeline_duration()
@@ -760,6 +913,34 @@ local function find_nearest_keyframe(t, kf_list)
         return best_kf, true
     end
     return t, false
+end
+
+local function is_near_keyframe(t, kf_list, tol)
+    local kfs = kf_list or state.keyframes
+    if not kfs or #kfs == 0 then return false, nil end
+    local lo, hi = 1, #kfs
+    while lo < hi do
+        local mid = math.floor((lo + hi) / 2)
+        if kfs[mid] < t then
+            lo = mid + 1
+        else
+            hi = mid
+        end
+    end
+    local best_kf = kfs[lo]
+    local best_diff = math.abs(best_kf - t)
+    if lo > 1 then
+        local prev_diff = math.abs(kfs[lo - 1] - t)
+        if prev_diff < best_diff then
+            best_kf = kfs[lo - 1]
+            best_diff = prev_diff
+        end
+    end
+    local limit = tol or 0.05
+    if best_diff <= limit then
+        return true, best_kf
+    end
+    return false, nil
 end
 
 local function point_in_rect(px, py, x, y, w, h)
@@ -1391,15 +1572,35 @@ local function set_active_boundary(edge)
     local idx = state.active_section
     local src_obj = get_section_source(sec)
     local max_dur = (src_obj and src_obj.duration > 0) and src_obj.duration or state.duration
-    local t = state.time_pos
-    local snapped, did_snap = find_nearest_keyframe(t, src_obj and src_obj.keyframes)
-    if did_snap then t = snapped end
+    local raw_t = state.time_pos
+    local t, did_snap = find_nearest_keyframe(raw_t, src_obj and src_obj.keyframes)
     local min_d = opts.min_section_duration
+    -- Never let keyframe snap pull an intentional trim back onto the existing boundary
+    if did_snap then
+        if edge == "start" and raw_t > sec.start_time + min_d and t <= sec.start_time + min_d then
+            t = raw_t
+        elseif edge == "end" and raw_t < sec.end_time - min_d and t >= sec.end_time - min_d then
+            t = raw_t
+        end
+    end
 
     if edge == "start" then
         local prev = state.sections[idx - 1]
+        local nxt  = state.sections[idx + 1]
         local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.02
-        if same_prev and prev.excluded then
+        local same_nxt  = nxt  and (nxt.src_idx or 1) == (sec.src_idx or 1)  and math.abs(nxt.start_time - sec.end_time) < 0.02
+        if sec.excluded and same_nxt and not nxt.excluded then
+            local clamped = clamp(t, sec.start_time, nxt.end_time - min_d)
+            if clamped <= sec.start_time + min_d then
+                nxt.start_time = sec.start_time
+                table.remove(state.sections, idx)
+                state.active_section = idx
+            else
+                sec.end_time = clamped
+                nxt.start_time = clamped
+                state.active_section = idx + 1
+            end
+        elseif same_prev and prev.excluded then
             local clamped = clamp(t, prev.start_time, sec.end_time - min_d)
             if clamped <= prev.start_time + min_d then
                 sec.start_time = prev.start_time
@@ -1425,9 +1626,22 @@ local function set_active_boundary(edge)
             sec.start_time = clamp(t, 0, sec.end_time - min_d)
         end
     elseif edge == "end" then
-        local nxt = state.sections[idx + 1]
-        local same_nxt = nxt and (nxt.src_idx or 1) == (sec.src_idx or 1) and math.abs(nxt.start_time - sec.end_time) < 0.02
-        if same_nxt and nxt.excluded then
+        local prev = state.sections[idx - 1]
+        local nxt  = state.sections[idx + 1]
+        local same_prev = prev and (prev.src_idx or 1) == (sec.src_idx or 1) and math.abs(prev.end_time - sec.start_time) < 0.02
+        local same_nxt  = nxt  and (nxt.src_idx or 1) == (sec.src_idx or 1)  and math.abs(nxt.start_time - sec.end_time) < 0.02
+        if sec.excluded and same_prev and not prev.excluded then
+            local clamped = clamp(t, prev.start_time + min_d, sec.end_time)
+            if clamped >= sec.end_time - min_d then
+                prev.end_time = sec.end_time
+                table.remove(state.sections, idx)
+                state.active_section = math.max(1, idx - 1)
+            else
+                prev.end_time = clamped
+                sec.start_time = clamped
+                state.active_section = idx - 1
+            end
+        elseif same_nxt and nxt.excluded then
             local clamped = clamp(t, sec.start_time + min_d, nxt.end_time)
             if clamped >= nxt.end_time - min_d then
                 sec.end_time = nxt.end_time
@@ -1516,6 +1730,18 @@ end
 local function toggle_skip_excluded()
     state.skip_excluded = not state.skip_excluded
     schedule_render()
+end
+
+local function toggle_avoid_overlap()
+    state.avoid_overlap = not state.avoid_overlap
+    sync_video_margin(not state.avoid_overlap)
+    schedule_render()
+    mp.osd_message(
+        state.avoid_overlap
+            and "No-Overlap Mode: ON (video fitted above OSD dock)"
+            or "No-Overlap Mode: OFF (full-frame video)",
+        1.5
+    )
 end
 
 --------------------------------------------------------------------------------
@@ -2080,16 +2306,22 @@ local function can_use_fast_copy(kept, src_ext, out_ext)
         return false
     end
 
-    if src_clean == out_clean then
-        return true
+    local container_ok = (src_clean == out_clean)
+        or (MP4_FAMILY_EXTS[src_clean] and MP4_FAMILY_EXTS[out_clean])
+        or (out_clean == "mkv")
+    if not container_ok then
+        return false
     end
-    if MP4_FAMILY_EXTS[src_clean] and MP4_FAMILY_EXTS[out_clean] then
-        return true
-    end
-    if out_clean == "mkv" then
-        return true
-    end
-    return false
+
+    -- In "auto" mode, -c copy can only start/cut accurately on keyframes.
+    -- Non-keyframe trims must route through Filtergraph so FFmpeg cuts at exact frames.
+    local sec = kept[1]
+    local sec_src = get_section_source(sec)
+    local src_dur = (sec_src and sec_src.duration and sec_src.duration > 0) and sec_src.duration or (state.duration or 0)
+    local kfs = (sec_src and sec_src.keyframes) or ((sec.src_idx or 1) == (state.current_src_idx or 1) and state.keyframes) or {}
+    local start_safe = (sec.start_time <= 0.05) or is_near_keyframe(sec.start_time, kfs, 0.04)
+    local end_safe   = (src_dur > 0 and sec.end_time >= src_dur - 0.1) or is_near_keyframe(sec.end_time, kfs, 0.04)
+    return start_safe and end_safe
 end
 
 local function build_export_command(kept, out_path, src_ext, out_ext, force_reencode)
@@ -2113,12 +2345,20 @@ local function build_export_command(kept, out_path, src_ext, out_ext, force_reen
         local v_spec = (sec_src and sec_src.video_ff_index) and tostring(sec_src.video_ff_index) or string.format("v:%d", (sec_src and sec_src.video_rel_index) or 0)
         local a_spec = (audio_tr and audio_tr.ff_index) and tostring(audio_tr.ff_index) or string.format("a:%d", (audio_tr and audio_tr.ff_a_idx) or 0)
 
-        local dur = math.max(0.01, sec.end_time - sec.start_time)
+        local copy_start = sec.start_time
+        local kfs = (sec_src and sec_src.keyframes) or ((sec.src_idx or 1) == (state.current_src_idx or 1) and state.keyframes) or {}
+        if copy_start > 0.05 then
+            local ok_kf, matched_kf = is_near_keyframe(copy_start, kfs, 0.04)
+            if ok_kf and matched_kf and matched_kf > 0 then
+                copy_start = matched_kf
+            end
+        end
+        local dur = math.max(0.01, sec.end_time - copy_start)
         local args = {
             resolved_bins.ffmpeg,
             "-y",
             "-fflags", "+genpts",
-            "-ss", string.format("%.6f", sec.start_time),
+            "-ss", string.format("%.6f", copy_start),
             "-i", in_file,
             "-t", string.format("%.6f", dur),
         }
@@ -2538,7 +2778,18 @@ end
 --------------------------------------------------------------------------------
 -- 9. Modular ASS Drawing & Hit-Box Helpers
 --------------------------------------------------------------------------------
-local function draw_rect(ass, x, y, w, h, fill, alpha, radius, border_color, border_w)
+local function format_clip(clip)
+    if not clip then return "" end
+    return string.format(
+        "\\clip(%d,%d,%d,%d)",
+        math.floor(clip[1] + 0.5),
+        math.floor(clip[2] + 0.5),
+        math.floor(clip[3] + 0.5),
+        math.floor(clip[4] + 0.5)
+    )
+end
+
+local function draw_rect(ass, x, y, w, h, fill, alpha, radius, border_color, border_w, clip)
     if w <= 0 or h <= 0 then return end
     ass:new_event()
     ass:pos(0, 0)
@@ -2546,8 +2797,8 @@ local function draw_rect(ass, x, y, w, h, fill, alpha, radius, border_color, bor
     local bc = border_color or opts.panel_border
     local ba = bw > 0 and "00" or "FF"
     ass:append(string.format(
-        "{\\an7\\bord%.1f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
-        bw, fill or opts.panel_bg, alpha or "00", bc, ba
+        "{%s\\an7\\bord%.1f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
+        format_clip(clip), bw, fill or opts.panel_bg, alpha or "00", bc, ba
     ))
     ass:draw_start()
     local r = radius and math.min(radius, math.floor(w / 2), math.floor(h / 2)) or 0
@@ -2559,12 +2810,35 @@ local function draw_rect(ass, x, y, w, h, fill, alpha, radius, border_color, bor
     ass:draw_stop()
 end
 
-local function draw_text(ass, x, y, text, size, color, align, bold, alpha)
+local function draw_circle(ass, cx, cy, r, fill, alpha, border_color, border_w, clip)
+    if r <= 0 then return end
+    local k = 0.5522847 * r
+    ass:new_event()
+    ass:pos(0, 0)
+    local bw = border_w or 0
+    local bc = border_color or opts.panel_bg
+    local ba = bw > 0 and "00" or "FF"
+    ass:append(string.format(
+        "{%s\\an7\\bord%.1f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
+        format_clip(clip), bw, fill or opts.playhead_color, alpha or "00", bc, ba
+    ))
+    ass:append(string.format(
+        "{\\p1}m %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f{\\p0}",
+        cx, cy - r,
+        cx + k, cy - r, cx + r, cy - k, cx + r, cy,
+        cx + r, cy + k, cx + k, cy + r, cx, cy + r,
+        cx - k, cy + r, cx - r, cy + k, cx - r, cy,
+        cx - r, cy - k, cx - k, cy - r, cx, cy - r
+    ))
+end
+
+local function draw_text(ass, x, y, text, size, color, align, bold, alpha, clip)
     ass:new_event()
     ass:pos(x, y)
-    local fs = math.max(9, math.floor((size or 14) + 0.5))
+    local fs = math.max(7, math.floor((size or 14) + 0.5))
     ass:append(string.format(
-        "{\\an%d\\fn%s\\fs%d\\b%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&}%s",
+        "{%s\\an%d\\fn%s\\fs%d\\b%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&}%s",
+        format_clip(clip),
         align or 7,
         opts.font_name,
         fs,
@@ -2573,6 +2847,46 @@ local function draw_text(ass, x, y, text, size, color, align, bold, alpha)
         alpha or "00",
         ass_escape(text)
     ))
+end
+
+local function push_layout_box(kind, id, x, y, w, h, parent_id)
+    table.insert(state.layout_boxes, {
+        kind   = kind,
+        id     = id,
+        x      = x,
+        y      = y,
+        w      = w,
+        h      = h,
+        parent = parent_id,
+    })
+end
+
+local function boxes_overlap(a, b)
+    return a.x < (b.x + b.w - 0.05)
+        and (a.x + a.w - 0.05) > b.x
+        and a.y < (b.y + b.h - 0.05)
+        and (a.y + a.h - 0.05) > b.y
+end
+
+local function verify_layout_invariants(boxes, L)
+    if not opts.debug_layout then return true end
+    for i = 1, #boxes do
+        local a = boxes[i]
+        for j = i + 1, #boxes do
+            local b = boxes[j]
+            local is_family = (a.parent and a.parent == b.id) or (b.parent and b.parent == a.id)
+            if not is_family and boxes_overlap(a, b) then
+                local err = string.format(
+                    "Layout invariant violation: %s (%s) overlaps %s (%s)",
+                    a.id, a.kind, b.id, b.kind
+                )
+                msg.error(err)
+                assert(false, err)
+                return false
+            end
+        end
+    end
+    return true
 end
 
 local function register_hitbox(id, x, y, w, h, on_click)
@@ -2589,33 +2903,51 @@ end
 local function draw_button(ass, id, x, y, w, h, label, cfg)
     cfg = cfg or {}
     local hovered = (not cfg.disabled) and point_in_rect(state.mouse_x, state.mouse_y, x, y, w, h)
-    local fill = opts.btn_bg
+    local fill = opts.panel_bg
+    local fill_alpha = "00"
     local text_col = opts.text_color
-    local border_col = opts.panel_border
+    local text_alpha = "10"
+    local border_col = opts.seg_excluded_color
+    local border_w = 1
+    local is_bold = cfg.bold or false
 
     if cfg.disabled then
-        fill = opts.track_bg
-        text_col = opts.text_muted
-    elseif cfg.active then
-        fill = cfg.active_color or opts.btn_active
-        border_col = fill
-        text_col = cfg.active_text or opts.active_text_color or "120E0B"
-    elseif cfg.variant == "primary" then
-        fill = hovered and (opts.accent_hover or "54AEF2") or opts.accent_color
-        border_col = fill
-        text_col = opts.active_text_color or "120E0B"
+        fill = opts.seg_excluded_color
+        fill_alpha = "00"
+        text_col = opts.text_color
+        text_alpha = "80"
+        border_w = 0
     elseif cfg.variant == "danger" then
-        fill = hovered and (opts.danger_hover or "5A54E6") or opts.btn_danger
-        border_col = fill
+        fill = hovered and (opts.danger_hover or opts.btn_danger) or opts.btn_danger
         text_col = "FFFFFF"
+        text_alpha = "00"
+        border_w = 0
+        is_bold = true
+    elseif cfg.variant == "primary" then
+        fill = opts.accent_color
+        text_col = opts.active_text_color or opts.panel_bg
+        text_alpha = "10"
+        border_w = 0
+        is_bold = true
+    elseif cfg.active then
+        fill = opts.accent_color
+        text_col = opts.active_text_color or opts.panel_bg
+        text_alpha = "10"
+        border_w = 0
     elseif hovered then
-        fill = opts.btn_hover
-        border_col = opts.text_muted
+        fill = opts.panel_bg
+        border_col = opts.accent_color
+        border_w = 1
     end
 
-    draw_rect(ass, x, y, w, h, fill, "08", 4, border_col, 1)
-    draw_text(ass, x + w / 2, y + h / 2, label, cfg.font_size or 13, text_col, 5, cfg.bold or cfg.active or cfg.variant == "primary")
+    local fs = cfg.font_size or 13
+    local fitted_lbl = truncate_ellipsis_px(label, math.max(8, w - 8), fs)
+    draw_rect(ass, x, y, w, h, fill, fill_alpha, 4, border_col, border_w)
+    draw_text(ass, x + w / 2, y + h / 2, fitted_lbl, fs, text_col, 5, is_bold, text_alpha, { x, y, x + w, y + h })
 
+    if cfg.track_box ~= false then
+        push_layout_box("button", id, x, y, w, h, "zone_actions")
+    end
     if not cfg.disabled and cfg.on_click then
         register_hitbox(id, x, y, w, h, cfg.on_click)
     end
@@ -2639,80 +2971,112 @@ local function layout_button_row(ass, items, start_x, y, total_w, h, gap, font_s
         end
         draw_button(ass, item.id, cur_x, y, w, h, item.label, {
             active       = item.active,
-            active_color = item.active_color,
-            active_text  = item.active_text,
             disabled     = item.disabled,
             variant      = item.variant,
             bold         = item.bold,
             font_size    = item.font_size or font_size,
             on_click     = item.on_click,
+            track_box    = false,
         })
         cur_x = cur_x + w + gap
     end
 end
 
-local function draw_excluded_hatch(ass, x, y, w, h)
-    if w < 8 or h < 8 then return end
+local function layout_button_grid_row(ass, items, start_x, y, btn_w, btn_h, gap, cols, font_size)
+    local limit = math.min(#items, cols)
+    for col = 1, limit do
+        local item = items[col]
+        local bx = start_x + (col - 1) * (btn_w + gap)
+        draw_button(ass, item.id, bx, y, btn_w, btn_h, item.label, {
+            active    = item.active,
+            disabled  = item.disabled,
+            variant   = item.variant,
+            bold      = item.bold,
+            font_size = item.font_size or font_size,
+            on_click  = item.on_click,
+            track_box = true,
+        })
+    end
+end
+
+local function draw_excluded_hatch(ass, x, y, w, h, clip)
+    if w < 3 or h < 4 then return end
+    local step = 10
+    local x1 = x
+    local y1 = y
+    local x2 = x + w
+    local y2 = y + h
+    local parts = {}
+    for d = -h, w + h, step do
+        local sx = x1 + d
+        local sy = y2
+        local ex = x1 + d + h
+        local ey = y1
+        table.insert(parts, string.format("m %.1f %.1f l %.1f %.1f l %.1f %.1f l %.1f %.1f", sx, sy, sx + 1.6, sy, ex + 1.6, ey, ex, ey))
+    end
+    if #parts == 0 then return end
     ass:new_event()
     ass:pos(0, 0)
-    ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H%s&\\1a&H90&}", opts.text_muted))
-    ass:draw_start()
-    local step = 12
-    local slant = math.min(12, h - 4)
-    for sx = x + 6, x + w - 4, step do
-        local x1 = sx
-        local x2 = math.min(sx + 2, x + w)
-        local bx1 = math.max(x, sx - slant)
-        local bx2 = math.min(x + w, bx1 + 2)
-        ass:move_to(x1, y + 2)
-        ass:line_to(x2, y + 2)
-        ass:line_to(bx2, y + h - 2)
-        ass:line_to(bx1, y + h - 2)
-    end
-    ass:draw_stop()
+    ass:append(string.format(
+        "{%s\\an7\\bord0\\shad0\\1c&H%s&\\1a&H60&}{\\p1}%s{\\p0}",
+        format_clip(clip or { x1, y1, x2, y2 }),
+        opts.btn_danger,
+        table.concat(parts, " ")
+    ))
 end
 
 --------------------------------------------------------------------------------
--- 10. Persistent OSD Export Status Badge Renderer (Responsive)
+-- 10. Persistent OSD Export Status Badge Renderer (Bottom-Right, Height = btn_h)
 --------------------------------------------------------------------------------
-render_status_badge = function()
-    if not state.export_status then
-        status_overlay:remove()
-        return
-    end
-
-    local cw, ch = compute_canvas()
-    status_overlay.res_x = cw
-    status_overlay.res_y = ch
-
-    local ass = assdraw.ass_new()
-    local margin = cw < 560 and 8 or 16
-    local bw = math.min(460, math.max(220, cw - margin * 2))
-    local bh = ch < 320 and 50 or 62
-    local bx = cw - bw - margin
-    local by = margin
-
+local function get_status_badge_payload()
+    if not state.export_status then return nil end
     local accent = opts.accent_color
     if state.export_status == "success" then
         accent = opts.btn_success
     elseif state.export_status == "error" then
         accent = opts.btn_danger
     end
-
-    draw_rect(ass, bx, by, bw, bh, opts.panel_bg, "12", 6, accent, 1.5)
-
     local headline = state.export_message
     if state.export_status == "running" then
         local elapsed = mp.get_time() - state.export_start_wall
         headline = string.format("Exporting (%s) · %.1fs", state.export_mode, elapsed)
     end
+    return headline, accent
+end
 
-    local head_fs = bw < 300 and 12 or (bw < 380 and 13 or 15)
-    local path_fs = bw < 300 and 10 or 12
-    local max_chars = math.max(18, math.floor((bw - 28) / (path_fs * 0.62)))
+render_status_badge = function()
+    if not state.export_status or state.active then
+        status_overlay:remove()
+        return
+    end
 
-    draw_text(ass, bx + 12, by + (bh < 56 and 8 or 11), truncate_text(headline, max_chars), head_fs, accent, 7, true)
-    draw_text(ass, bx + 12, by + (bh < 56 and 28 or 35), truncate_text(state.export_out_path, max_chars), path_fs, opts.text_muted, 7, false)
+    local L = compute_layout()
+    local cw, ch = state.canvas_w, state.canvas_h
+    status_overlay.res_x = cw
+    status_overlay.res_y = ch
+
+    local headline, accent = get_status_badge_payload()
+    local margin = L.btn_gap
+    local bh = L.btn_h
+    local bw = math.min(math.max(200, math.floor(L.panel_w * 0.42)), cw - margin * 2)
+    local bx = cw - bw - margin
+    local by = ch - bh - margin
+    local fs = math.max(9, L.font_sz - 4)
+
+    local ass = assdraw.ass_new()
+    draw_rect(ass, bx, by, bw, bh, opts.panel_bg, "10", 4, accent, 1)
+    draw_text(
+        ass,
+        bx + bw - 8,
+        by + bh / 2,
+        truncate_ellipsis_px(headline, math.max(24, bw - 16), fs),
+        fs,
+        accent,
+        6,
+        true,
+        "10",
+        { bx, by, bx + bw, by + bh }
+    )
 
     status_overlay.data = ass.text
     status_overlay:update()
@@ -2772,25 +3136,25 @@ local function draw_help_shortcuts_col(ass, x, y, w, h, show_heading)
     local rows = {
         { opts.toggle_key .. " / Esc",                          "Toggle editor / close help" },
         { opts.help_key .. " / ? / F1",                         "Open or close this help page" },
-        { opts.theme_key,                                       "Cycle OSD color theme preset" },
+        { opts.theme_key .. " / " .. opts.avoid_overlap_key,      "Cycle theme / Toggle no-overlap video" },
         { opts.split_key,                                       "Split section at playhead" },
-        { opts.set_start_key .. "  /  " .. opts.set_end_key,    "Set section In / Out to playhead" },
-        { opts.move_left_key .. " / Right",                     "Move / arrange active section order" },
+        { opts.set_start_key .. " / " .. opts.set_end_key,      "Set section In / Out to playhead" },
+        { opts.move_left_key .. " / Right",                     "Reorder active section left / right" },
         { opts.join_key,                                        "Add / combine another video clip" },
-        { opts.delete_key,                                      "Cut (drop) or restore section" },
-        { opts.speed_key,                                       "Type numeric speed (0-9, ., Enter)" },
+        { opts.delete_key,                                      "Drop or restore active section" },
+        { opts.speed_key,                                       "Enter numeric speed (0-9, ., Enter)" },
         { opts.play_pause_key,                                  "Play / Pause playback" },
         { opts.step_back_key .. " / " .. opts.step_fwd_key,     "Step backward / forward 1 frame" },
         { opts.prev_section_key .. " / " .. opts.next_section_key, "Select previous / next section" },
-        { opts.snap_key .. "  /  " .. opts.loop_key,            "Keyframe Snap / Loop section" },
-        { opts.export_key .. "  /  " .. opts.preview_export_key,"Smart Export / Preview in ffplay" },
+        { opts.snap_key .. " / " .. opts.loop_key,              "Keyframe Snap / Loop section" },
+        { opts.export_key .. " / " .. opts.preview_export_key,  "Export / Preview in ffplay" },
     }
 
     local cur_y = y
     local avail_h = h
     if show_heading then
-        local head_h = math.max(16, math.min(22, math.floor(h * 0.08)))
-        draw_text(ass, x, cur_y + head_h / 2, "KEYBOARD SHORTCUTS", clamp(math.floor(head_h * 0.62), 10, 12), opts.accent_color, 4, true)
+        local head_h = math.max(18, math.min(24, math.floor(h * 0.085)))
+        draw_text(ass, x, cur_y + head_h / 2, "Keyboard Shortcuts", clamp(math.floor(head_h * 0.62), 11, 13), opts.accent_color, 4, true)
         cur_y = cur_y + head_h + 2
         avail_h = math.max(40, h - head_h - 2)
     end
@@ -2798,18 +3162,18 @@ local function draw_help_shortcuts_col(ass, x, y, w, h, show_heading)
     local row_h = avail_h / #rows
     local fs = clamp(math.floor(row_h * 0.54), 9, 13)
     local key_fs = clamp(fs - 1, 9, 12)
-    local badge_h = math.max(12, math.min(row_h - 3, key_fs + 7))
-    local badge_w = clamp(math.floor(w * 0.31), 66, 122)
-    local badge_max_chars = math.max(7, math.floor((badge_w - 8) / (key_fs * 0.60)))
-    local desc_x = x + badge_w + 10
-    local desc_max_chars = math.max(12, math.floor((w - badge_w - 14) / (fs * 0.58)))
+    local key_w = clamp(math.floor(w * 0.30), 66, 118)
+    local key_max_chars = math.max(7, math.floor((key_w - 4) / (key_fs * 0.60)))
+    local desc_x = x + key_w + 10
+    local desc_max_chars = math.max(12, math.floor((w - key_w - 14) / (fs * 0.58)))
 
     for i, item in ipairs(rows) do
         local ry = cur_y + (i - 1) * row_h
         local cy = ry + row_h / 2
-        local by = cy - badge_h / 2
-        draw_rect(ass, x, by, badge_w, badge_h, opts.btn_bg, "08", 3, opts.panel_border, 1)
-        draw_text(ass, x + badge_w / 2, cy, truncate_right(item[1], badge_max_chars), key_fs, opts.accent_color, 5, true)
+        if i > 1 then
+            draw_rect(ass, x, ry, w, 1, opts.panel_border, "B5", 0, nil, 0)
+        end
+        draw_text(ass, x, cy, truncate_right(item[1], key_max_chars), key_fs, opts.accent_color, 4, true)
         draw_text(ass, desc_x, cy, truncate_right(item[2], desc_max_chars), fs, opts.text_color, 4, false)
     end
 end
@@ -2822,16 +3186,16 @@ local function draw_help_guide_col(ass, x, y, w, h)
     local kf_info = state.kf_probing and "Scanning..." or (#state.keyframes .. " keyframes loaded")
 
     local entries = {
-        { heading = "MOUSE, ARRANGE & COMBINE" },
+        { heading = "Mouse & Timeline" },
         { label = "Drag section",   text = "Drag block body horizontally to rearrange" },
-        { label = "Drag edge",      text = "Resize boundary (links adjacent cuts)" },
+        { label = "Drag edge",      text = "Resize boundary (keeps cut part visible)" },
         { label = "Playhead/Wheel", text = "Drag red cap/ruler or wheel (Shift=1f)" },
         { label = "Combine clips",  text = "Press j (+Vid) to append & arrange 2+ videos" },
-        { heading = "SMART EXPORT & PREVIEW" },
-        { label = "Lossless Copy",  text = "1.0x single cut copies stream (+auto fallback)" },
-        { label = "All Formats",    text = "Normalizes mixed resolutions & audio across clips" },
+        { heading = "Export & Preview" },
+        { label = "Lossless Copy",  text = "1.0x keyframe-aligned cut copies stream" },
+        { label = "All Formats",    text = "Normalizes mixed resolutions & audio" },
         { label = "Live Preview",   text = "Switches clips & skips cuts automatically" },
-        { heading = "PORTABLE TOOLS & STATUS" },
+        { heading = "Environment & Paths" },
         { label = "ffmpeg",         text = bin_f .. " · " .. #state.sources .. " clip(s) · " .. opts.video_encoder },
         { label = "ffprobe/play",   text = bin_p .. " / " .. bin_y .. " · " .. kf_info },
         { label = "Output",         text = out_desc },
@@ -2839,7 +3203,7 @@ local function draw_help_guide_col(ass, x, y, w, h)
 
     local row_h = h / #entries
     local fs = clamp(math.floor(row_h * 0.54), 9, 13)
-    local head_fs = clamp(fs - 1, 9, 12)
+    local head_fs = clamp(fs, 10, 13)
     local lbl_w = clamp(math.floor(w * 0.29), 68, 114)
     local lbl_max_chars = math.max(8, math.floor((lbl_w - 6) / (fs * 0.58)))
     local val_x = x + lbl_w + 8
@@ -2850,7 +3214,7 @@ local function draw_help_guide_col(ass, x, y, w, h)
         local cy = ry + row_h / 2
         if item.heading then
             if i > 1 then
-                draw_rect(ass, x, ry + 1, w, 1, opts.panel_border, "60", 0, nil, 0)
+                draw_rect(ass, x, ry + 1, w, 1, opts.panel_border, "65", 0, nil, 0)
             end
             draw_text(ass, x, cy + 1, item.heading, head_fs, opts.accent_color, 4, true)
         else
@@ -2878,7 +3242,7 @@ local function draw_help_page(ass)
 
     -- Full-screen dim scrim + centered Help modal card
     draw_rect(ass, 0, 0, cw, ch, "080604", "40", 0, nil, 0)
-    draw_rect(ass, mx, my, mw, mh, opts.panel_bg, "0A", 8, opts.accent_color, 1.5)
+    draw_rect(ass, mx, my, mw, mh, opts.panel_bg, "0A", 8, opts.panel_border, 1.2)
 
     local two_col   = (mw >= 640 and mh >= 350)
     local inner_pad = mw < 420 and 10 or 16
@@ -2971,18 +3335,18 @@ local function draw_osd_picker(ass)
     state.osd_picker_bounds = { x = mx, y = my, w = mw, h = mh }
 
     draw_rect(ass, 0, 0, cw, ch, "000000", "52", 0, nil, 0)
-    draw_rect(ass, mx, my, mw, mh, opts.panel_bg, "06", 8, opts.accent_color, 1.5)
+    draw_rect(ass, mx, my, mw, mh, opts.panel_bg, "06", 8, opts.panel_border, 1.2)
 
-    local pad = mw < 380 and 10 or 16
+    local pad = mw < 380 and 12 or 18
     local content_w = mw - pad * 2
-    local hdr_h = 44
-    local ftr_h = 36
+    local hdr_h = 46
+    local ftr_h = 38
 
     draw_text(ass, mx + pad, my + 12, "Combine Video — Select File", mw < 380 and 13 or 15, opts.accent_color, 7, true)
     local dir_chars = math.max(18, math.floor((content_w - 76) / 6.2))
-    draw_text(ass, mx + pad, my + 30, truncate_text(state.osd_picker_dir, dir_chars), 10, opts.text_muted, 7, false)
+    draw_text(ass, mx + pad, my + 31, truncate_text(state.osd_picker_dir, dir_chars), 10, opts.text_muted, 7, false)
 
-    draw_button(ass, "picker_close", mx + mw - pad - 68, my + 9, 68, 26, "Close (Esc)", {
+    draw_button(ass, "picker_close", mx + mw - pad - 68, my + 10, 68, 26, "Close (Esc)", {
         font_size = 11,
         on_click  = close_osd_picker,
     })
@@ -3006,7 +3370,7 @@ local function draw_osd_picker(ass)
     if total == 0 then
         draw_text(ass, mx + mw / 2, list_y + list_h / 2, "No video files or subfolders found here", 12, opts.text_muted, 5, false)
     else
-        local max_name = math.max(18, math.floor((content_w - 64) / 6.8))
+        local max_name = math.max(18, math.floor((content_w - 40) / 6.8))
         for row_i = 0, vis - 1 do
             local idx = state.osd_picker_scroll + row_i
             local ent = entries[idx]
@@ -3014,11 +3378,14 @@ local function draw_osd_picker(ass)
             local ry = list_y + row_i * row_h
             local is_sel = (idx == state.osd_picker_cursor)
             local hovered = point_in_rect(state.mouse_x, state.mouse_y, mx + pad, ry, content_w, row_h - 2)
-            local bg = is_sel and opts.accent_color or (hovered and opts.btn_hover or opts.btn_bg)
+            local bg = is_sel and opts.accent_color or (hovered and opts.btn_hover or opts.panel_bg)
             local fg = is_sel and opts.active_text_color or (ent.is_dir and opts.accent_color or opts.text_color)
-            draw_rect(ass, mx + pad, ry, content_w, row_h - 2, bg, is_sel and "12" or (hovered and "20" or "55"), 4, is_sel and opts.accent_color or opts.panel_border, is_sel and 1 or 0)
-            local tag = ent.is_dir and "[DIR] " or "[VID] "
-            local label = tag .. truncate_right(ent.name, max_name)
+            if is_sel or hovered then
+                draw_rect(ass, mx + pad, ry, content_w, row_h - 2, bg, is_sel and "12" or "25", 4, is_sel and opts.accent_color or opts.panel_border, is_sel and 1 or 0)
+            elseif row_i > 0 then
+                draw_rect(ass, mx + pad, ry, content_w, 1, opts.panel_border, "B5", 0, nil, 0)
+            end
+            local label = ent.is_dir and ("Folder / " .. truncate_right(ent.name, max_name)) or truncate_right(ent.name, max_name)
             draw_text(ass, mx + pad + 8, ry + (row_h - 2) / 2, label, 11, fg, 4, is_sel or ent.is_dir)
             register_hitbox("picker_item_" .. idx, mx + pad, ry, content_w, row_h - 2, function()
                 state.osd_picker_cursor = idx
@@ -3054,7 +3421,7 @@ local function draw_osd_picker(ass)
 end
 
 --------------------------------------------------------------------------------
--- 11. Main Editor OSD Renderer (Aspect-Correct Responsive Tiers)
+-- 11. Main Editor OSD Renderer (Strict 5-Zone Fixed Layout Spec 2.1)
 --------------------------------------------------------------------------------
 local function render_ui()
     render_scheduled = false
@@ -3064,19 +3431,19 @@ local function render_ui()
     end
 
     local L = compute_layout()
+    sync_video_margin(false)
     main_overlay.res_x = state.canvas_w
     main_overlay.res_y = state.canvas_h
 
-    state.hitboxes = {}
+    state.hitboxes     = {}
+    state.layout_boxes = {}
     local ass = assdraw.ass_new()
     local tier = L.tier
+    local font_sz = L.font_sz
 
     -- Outer dock panel
     draw_rect(ass, L.panel_x, L.panel_y, L.panel_w, L.panel_h, opts.panel_bg, opts.panel_alpha, 8, opts.panel_border, 1.2)
 
-    ----------------------------------------------------------------------------
-    -- Row 1: Active Section Inspector & Export Summary
-    ----------------------------------------------------------------------------
     local sec = get_active_section()
     local kept = get_kept_sections()
     local fast_copy = can_use_fast_copy(kept)
@@ -3084,128 +3451,130 @@ local function render_ui()
     local disp_dur = (total_tl_dur > 0) and total_tl_dur or math.max(0, state.duration or 0)
     local multi_clips = (#state.sources > 1)
     local cur_src_idx = state.current_src_idx or 1
-    local info_y  = L.row_info_y + L.info_h / 2
-    local info_fs = tier == "full" and 14 or (tier == "compact" and 13 or 11)
-    local export_mode_full  = (#kept == 0) and "No Kept Sections" or (fast_copy and "Lossless Copy" or "Filtergraph")
-    local export_mode_short = (#kept == 0) and "None" or (fast_copy and "Copy" or "Filter")
+    local export_mode_full = (#kept == 0) and "No Kept" or (fast_copy and "Copy" or "Filtergraph")
 
+    ----------------------------------------------------------------------------
+    -- Zone 1: Header Zone (height H_header = 40 / 34 / 28)
+    ----------------------------------------------------------------------------
+    local header_y = L.row_info_y
+    local header_h = L.info_h
+    push_layout_box("zone", "zone_header", L.track_x, header_y, L.track_w, header_h, nil)
+
+    local info_cy = header_y + math.floor(header_h / 2)
+    local right_col_w = L.right_col_w
+    local left_max_w = math.max(40, L.track_w - right_col_w - 16)
+
+    local info_left = "No media loaded"
     if sec then
+        local status_lbl = sec.excluded and "CUT" or "KEEP"
+        local clip_tag   = multi_clips and string.format("V%d · ", sec.src_idx or 1) or ""
         local orig_dur   = math.max(0, sec.end_time - sec.start_time)
         local adj_dur    = orig_dur / sec.speed
-        local status_lbl = sec.excluded and "CUT" or "KEPT"
-        local clip_tag   = multi_clips and string.format("V%d · ", sec.src_idx or 1) or ""
-        local info_left
         if tier == "full" then
             info_left = string.format(
-                "%sSection %d/%d [%s]   Start %s   End %s   Orig %s   Adj %s   %s",
-                clip_tag,
-                state.active_section,
-                #state.sections,
-                sec.excluded and "DROPPED" or "KEPT",
-                format_time(sec.start_time),
-                format_time(sec.end_time),
-                format_time(orig_dur),
-                format_time(adj_dur),
-                format_speed(sec.speed)
-            )
-        elseif tier == "compact" then
-            info_left = string.format(
-                "%s#%d/%d [%s] %s-%s · %s (%s)",
+                "%sSection %d/%d · %s · %s–%s · Orig %s · Adj %s · %s",
                 clip_tag,
                 state.active_section,
                 #state.sections,
                 status_lbl,
                 format_time(sec.start_time),
                 format_time(sec.end_time),
-                format_speed(sec.speed),
-                format_time_short(adj_dur)
+                format_time(orig_dur),
+                format_time(adj_dur),
+                format_speed(sec.speed)
             )
         else
-            if L.track_w < 380 then
-                info_left = string.format(
-                    "%s#%d/%d %s %s-%s %s",
-                    clip_tag,
-                    state.active_section,
-                    #state.sections,
-                    status_lbl,
-                    format_time_short(sec.start_time),
-                    format_time_short(sec.end_time),
-                    format_speed(sec.speed)
-                )
-            else
-                info_left = string.format(
-                    "%s#%d/%d [%s] %s-%s · %s",
-                    clip_tag,
-                    state.active_section,
-                    #state.sections,
-                    status_lbl,
-                    format_time_short(sec.start_time),
-                    format_time_short(sec.end_time),
-                    format_speed(sec.speed)
-                )
-            end
+            info_left = string.format(
+                "%sSection %d/%d · %s · %s–%s · %s",
+                clip_tag,
+                state.active_section,
+                #state.sections,
+                status_lbl,
+                format_time(sec.start_time),
+                format_time(sec.end_time),
+                format_speed(sec.speed)
+            )
         end
-        draw_text(ass, L.track_x, info_y, info_left, info_fs, opts.text_color, 4, true)
-    else
-        draw_text(ass, L.track_x, info_y, "No media loaded", info_fs, opts.text_muted, 4, false)
     end
 
     local kf_info = state.kf_probing and "KF..." or string.format("%d KF", #state.keyframes)
-    local clips_badge = multi_clips and string.format("%d Videos · ", #state.sources) or ""
-    local info_right
-    if tier == "full" then
-        info_right = string.format(
-            "%s%s  ·  %d/%d Kept  ·  Out %s  ·  %s",
-            clips_badge, kf_info, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_full
-        )
-    elseif tier == "compact" then
-        info_right = string.format(
-            "%s%d/%d Kept · Out %s · %s",
-            clips_badge, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_short
-        )
-    elseif L.track_w < 380 then
-        info_right = string.format("Out %s", format_time_short(get_total_export_duration()))
-    else
-        info_right = string.format(
-            "%sOut %s · %s",
-            clips_badge, format_time_short(get_total_export_duration()), export_mode_short
-        )
-    end
-    draw_text(ass, L.track_x + L.track_w, info_y, info_right, math.max(10, info_fs - 1), opts.text_muted, 6, false)
+    local clips_badge = multi_clips and string.format("%dV · ", #state.sources) or ""
+    local info_right = string.format(
+        "%s%s · %d/%d Kept · Out %s · %s",
+        clips_badge, kf_info, #kept, #state.sections, format_time(get_total_export_duration()), export_mode_full
+    )
+
+    local hdr_left_fs  = math.max(10, font_sz - 4)
+    local hdr_right_fs = math.max(9, font_sz - 5)
+    local left_clip  = { L.track_x, header_y, L.track_x + left_max_w, header_y + header_h - 1 }
+    local right_clip = { L.track_x + L.track_w - right_col_w, header_y, L.track_x + L.track_w, header_y + header_h - 1 }
+    draw_text(ass, L.track_x, info_cy, truncate_ellipsis_px(info_left, left_max_w, hdr_left_fs), hdr_left_fs, opts.text_color, 4, true, "00", left_clip)
+    draw_text(ass, L.track_x + L.track_w, info_cy, truncate_ellipsis_px(info_right, right_col_w, hdr_right_fs), hdr_right_fs, opts.text_color, 6, false, "60", right_clip)
+    push_layout_box("child", "header_left", L.track_x, header_y, left_max_w, header_h - 1, "zone_header")
+    push_layout_box("child", "header_right", L.track_x + L.track_w - right_col_w, header_y, right_col_w, header_h - 1, "zone_header")
+
+    -- 1px divider under header (strictly inside header zone)
+    draw_rect(ass, L.track_x, header_y + header_h - 1, L.track_w, 1, opts.panel_border, "40", 0, nil, 0)
 
     ----------------------------------------------------------------------------
-    -- Row 2: Time Ruler & Scrub Strip
+    -- Zone 2: Ruler Zone (height H_ruler = 22 / 18 / 14)
     ----------------------------------------------------------------------------
-    draw_rect(ass, L.track_x, L.ruler_y, L.track_w, L.ruler_h, opts.track_bg, "20", 3)
+    local ruler_y = L.ruler_y
+    local ruler_h = L.ruler_h
+    local ruler_clip = { L.track_x, ruler_y, L.track_x + L.track_w, ruler_y + ruler_h }
+    push_layout_box("zone", "zone_ruler", L.track_x, ruler_y, L.track_w, ruler_h, nil)
 
     if disp_dur > 0 then
-        local ticks = tier == "full" and 8 or (tier == "compact" and 4 or 2)
-        local ruler_fs = L.tight_h and 10 or (tier == "full" and 11 or 10)
+        local ticks = L.ticks
+        local ruler_fs = font_sz - 8
+        local lbl_y = ruler_y + math.max(4, math.floor((ruler_h - 2) / 2))
         for i = 0, ticks do
             local frac = i / ticks
             local tx = L.track_x + frac * L.track_w
             local ts = frac * disp_dur
-            draw_rect(ass, tx, L.ruler_y + L.ruler_h - 4, 1, 4, opts.text_muted, "60", 0)
-            local align = (i == 0 and 7) or (i == ticks and 9) or 8
-            local lbl = (tier == "mini") and format_time_short(ts) or format_time(ts)
-            draw_text(ass, tx, L.ruler_y + 1, lbl, ruler_fs, opts.text_muted, align, false)
+            draw_rect(ass, tx - 0.5, ruler_y + ruler_h - 2, 1, 2, opts.text_color, "60", 0, nil, 0, ruler_clip)
+            local align = (i == 0 and 4) or (i == ticks and 6) or 5
+            draw_text(ass, tx, lbl_y, format_time_short(ts), ruler_fs, opts.text_color, align, false, "60", ruler_clip)
         end
     end
 
     ----------------------------------------------------------------------------
-    -- Row 3: Multi-Section Arranged Timeline Track
+    -- Zone 3: Timeline Zone (height H_tl = 56 / 44 / 36)
     ----------------------------------------------------------------------------
-    draw_rect(ass, L.track_x, L.timeline_y, L.track_w, L.timeline_h, opts.track_bg, "10", 4, opts.panel_border, 1)
+    local tl_x = L.track_x
+    local tl_y = L.timeline_y
+    local tl_w = L.track_w
+    local tl_h = L.timeline_h
+    local tl_clip = { tl_x, tl_y, tl_x + tl_w, tl_y + tl_h }
+    push_layout_box("zone", "zone_timeline", tl_x, tl_y, tl_w, tl_h, nil)
+
+    draw_rect(ass, tl_x, tl_y, tl_w, tl_h, opts.track_bg, "10", 4, opts.panel_border, 1)
 
     local is_reordering = state.dragging and state.dragging.kind == "reorder"
     local dragged_sec_idx = is_reordering and state.dragging.sec_idx or nil
 
+    -- Build visual blocks (with >= 2px minimum stub and non-overlapping sibling clamping)
+    local vis_blocks = {}
+    local prev_end_x = tl_x
     for _, sl in ipairs(slots) do
+        local raw_sx = time_to_x(sl.slot_start, disp_dur)
+        local raw_ex = time_to_x(sl.slot_end, disp_dur)
+        local sx = math.max(prev_end_x, raw_sx)
+        local sw = math.max(2, raw_ex - sx)
+        if sx + sw > tl_x + tl_w then
+            sx = math.max(prev_end_x, (tl_x + tl_w) - 2)
+            sw = math.max(2, (tl_x + tl_w) - sx)
+        end
+        prev_end_x = sx + sw
+        table.insert(vis_blocks, { sl = sl, sx = sx, ex = sx + sw, sw = sw })
+    end
+
+    -- Pass 1: Section Blocks + Clipped CUT Diagonal Hatch
+    for _, vb in ipairs(vis_blocks) do
+        local sl = vb.sl
         local i = sl.sec_idx
         local s = sl.sec
-        local sx = time_to_x(sl.slot_start, disp_dur)
-        local ex = time_to_x(sl.slot_end, disp_dur)
-        local sw = math.max(4, ex - sx)
+        local sx, ex, sw = vb.sx, vb.ex, vb.sw
         local is_active = (i == state.active_section)
         local is_dragged = (dragged_sec_idx == i)
 
@@ -3220,88 +3589,87 @@ local function render_ui()
 
         local border_col = is_active and opts.seg_active_border or opts.panel_bg
         local border_w   = is_active and 2 or 1
-        local fill_alpha = is_dragged and "90" or (s.excluded and "30" or "18")
-        draw_rect(ass, sx, L.timeline_y + 2, sw, L.timeline_h - 4, fill, fill_alpha, 3, border_col, border_w)
+        local fill_alpha = is_dragged and "90" or (s.excluded and "20" or "14")
+        local bx1 = math.max(tl_x, sx)
+        local bx2 = math.min(tl_x + tl_w, ex)
+        local blk_clip = { bx1, tl_y + 1, bx2, tl_y + tl_h - 1 }
+
+        draw_rect(ass, sx, tl_y + 1, sw, tl_h - 2, fill, fill_alpha, 2, border_col, border_w, tl_clip)
+        if bx2 > bx1 then
+            push_layout_box("block", "block_" .. i, bx1, tl_y + 1, bx2 - bx1, tl_h - 2, "zone_timeline")
+        end
 
         if s.excluded then
-            draw_excluded_hatch(ass, sx, L.timeline_y + 2, sw, L.timeline_h - 4)
+            draw_excluded_hatch(ass, sx, tl_y + 1, sw, tl_h - 2, blk_clip)
         end
 
-        -- Draggable left/right boundary grips
-        local grip_col = is_active and opts.seg_active_border or opts.text_muted
-        local grip_alpha = is_active and "00" or "88"
-        if sw >= 14 and L.timeline_h >= 24 then
-            local grip_pad = math.max(6, math.floor(L.timeline_h * 0.24))
-            draw_rect(ass, sx + 2, L.timeline_y + grip_pad, 3, L.timeline_h - grip_pad * 2, grip_col, grip_alpha, 1)
-            draw_rect(ass, ex - 5, L.timeline_y + grip_pad, 3, L.timeline_h - grip_pad * 2, grip_col, grip_alpha, 1)
-        end
-
-        -- Speed / clip / status badge inside segment block
-        local v_prefix = multi_clips and string.format("V%d·", s.src_idx or 1) or ""
-        local badge_label = s.excluded and "CUT" or format_speed(s.speed)
-        if sw >= 74 and L.timeline_h >= 40 then
-            draw_text(
-                ass,
-                sx + sw / 2,
-                L.timeline_y + L.timeline_h / 2 - 7,
-                string.format("%s#%d %s", v_prefix, i, badge_label),
-                tier == "full" and 13 or 12,
-                s.excluded and opts.text_muted or opts.text_color,
-                5,
-                true
-            )
-            draw_text(
-                ass,
-                sx + sw / 2,
-                L.timeline_y + L.timeline_h / 2 + 9,
-                format_time((s.end_time - s.start_time) / s.speed),
-                10,
-                opts.text_color,
-                5,
-                false,
-                "40"
-            )
-        elseif sw >= 30 then
-            draw_text(
-                ass,
-                sx + sw / 2,
-                L.timeline_y + L.timeline_h / 2,
-                v_prefix .. badge_label,
-                tier == "mini" and 11 or 12,
-                s.excluded and opts.text_muted or opts.text_color,
-                5,
-                true
-            )
+        if sw >= 14 and tl_h >= 24 then
+            local grip_col = is_active and opts.seg_active_border or opts.text_muted
+            local grip_alpha = is_active and "00" or "75"
+            local grip_pad = math.max(6, math.floor(tl_h * 0.24))
+            draw_rect(ass, sx + 2, tl_y + grip_pad, 2, tl_h - grip_pad * 2, grip_col, grip_alpha, 1, nil, 0, blk_clip)
+            draw_rect(ass, ex - 4, tl_y + grip_pad, 2, tl_h - grip_pad * 2, grip_col, grip_alpha, 1, nil, 0, blk_clip)
         end
     end
 
-    -- Keyframe tick marks mapped per arranged section slot
-    if disp_dur > 0 and #slots > 0 then
-        local last_kf_x = -999
-        local tick_h = math.min(9, math.floor(L.timeline_h * 0.22))
-        ass:new_event()
-        ass:pos(0, 0)
-        ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H%s&\\1a&H65&}", opts.keyframe_color))
-        ass:draw_start()
-        for _, sl in ipairs(slots) do
+    -- Pass 2: Keyframe Ticks (2px wide, bottom 25% of timeline zone, behind block labels, clipped to block width)
+    if disp_dur > 0 and #vis_blocks > 0 then
+        local kf_top = tl_y + math.floor(tl_h * 0.75)
+        local kf_bot = tl_y + tl_h - 1
+        for _, vb in ipairs(vis_blocks) do
+            local sl = vb.sl
             local s = sl.sec
             local s_src = get_section_source(s)
             local kfs = (s_src and s_src.keyframes) or ((s.src_idx or 1) == cur_src_idx and state.keyframes) or {}
-            for _, kf in ipairs(kfs) do
-                if kf >= s.start_time and kf <= s.end_time then
-                    local kx = time_to_x(sl.slot_start + (kf - s.start_time), disp_dur)
-                    if (kx - last_kf_x) >= 3.0 then
-                        ass:rect_cw(kx - 0.6, L.timeline_y + 1, kx + 0.6, L.timeline_y + 1 + tick_h)
-                        ass:rect_cw(kx - 0.6, L.timeline_y + L.timeline_h - 1 - tick_h, kx + 0.6, L.timeline_y + L.timeline_h - 1)
-                        last_kf_x = kx
+            local bx1 = math.max(tl_x, vb.sx)
+            local bx2 = math.min(tl_x + tl_w, vb.ex)
+            if #kfs > 0 and bx2 > bx1 then
+                local kf_clip = { bx1, kf_top, bx2, kf_bot }
+                local last_kf_x = -999
+                ass:new_event()
+                ass:pos(0, 0)
+                ass:append(string.format("{%s\\an7\\bord0\\shad0\\1c&H%s&\\1a&H30&}", format_clip(kf_clip), opts.keyframe_color))
+                ass:draw_start()
+                for _, kf in ipairs(kfs) do
+                    if kf >= s.start_time and kf <= s.end_time then
+                        local kx = time_to_x(sl.slot_start + (kf - s.start_time), disp_dur)
+                        if (kx - last_kf_x) >= 3.0 then
+                            ass:rect_cw(kx - 1, kf_top, kx + 1, kf_bot)
+                            last_kf_x = kx
+                        end
                     end
                 end
+                ass:draw_stop()
             end
         end
-        ass:draw_stop()
     end
 
-    -- Drag-to-Reorder drop insertion indicator & floating ghost block
+    -- Pass 3: Section Block Labels (font_sz - 8, alpha 0x10, vertically centered, clipped to block & timeline)
+    local blk_fs = font_sz - 8
+    for _, vb in ipairs(vis_blocks) do
+        local sl = vb.sl
+        local i = sl.sec_idx
+        local s = sl.sec
+        local sx, ex, sw = vb.sx, vb.ex, vb.sw
+        local bx1 = math.max(tl_x, sx)
+        local bx2 = math.min(tl_x + tl_w, ex)
+        if bx2 > bx1 and sw >= 10 then
+            local lbl_clip = { bx1, tl_y, bx2, tl_y + tl_h }
+            local speed_or_cut = s.excluded and "CUT" or format_speed(s.speed)
+            local cy = tl_y + tl_h / 2
+            if sw >= 70 then
+                local line_gap = math.max(5, math.floor(blk_fs * 0.70))
+                local line1 = string.format("#%d %s", i, speed_or_cut)
+                local line2 = format_time((s.end_time - s.start_time) / s.speed)
+                draw_text(ass, sx + sw / 2, cy - line_gap, line1, blk_fs, opts.text_color, 5, true, "10", lbl_clip)
+                draw_text(ass, sx + sw / 2, cy + line_gap, line2, blk_fs, opts.text_color, 5, false, "10", lbl_clip)
+            else
+                draw_text(ass, sx + sw / 2, cy, string.format("#%d", i), blk_fs, opts.text_color, 5, true, "10", lbl_clip)
+            end
+        end
+    end
+
+    -- Drag-to-Reorder drop insertion indicator & ghost block
     if is_reordering and state.dragging.drop_idx then
         local drop_idx = clamp(state.dragging.drop_idx, 1, #slots)
         local target_sl = slots[drop_idx]
@@ -3311,43 +3679,28 @@ local function render_ui()
         else
             drop_x = time_to_x(target_sl.slot_start, disp_dur)
         end
-        draw_rect(ass, drop_x - 2, L.timeline_y - 4, 4, L.timeline_h + 8, opts.accent_color, "00", 1, opts.seg_active_border, 1)
+        draw_rect(ass, drop_x - 2, tl_y, 4, tl_h, opts.accent_color, "00", 1, opts.seg_active_border, 1, tl_clip)
 
-        local drag_s = state.sections[dragged_sec_idx]
-        local ghost_w = clamp(state.dragging.ghost_w or 76, 54, math.min(180, L.track_w * 0.4))
-        local ghost_x = clamp(state.mouse_x - ghost_w / 2, L.track_x, L.track_x + L.track_w - ghost_w)
-        local ghost_lbl = string.format("#%d -> Pos #%d", dragged_sec_idx, drop_idx)
-        draw_rect(ass, ghost_x, L.timeline_y - 2, ghost_w, L.timeline_h + 4, opts.accent_color, "35", 4, opts.seg_active_border, 1.5)
-        draw_text(ass, ghost_x + ghost_w / 2, L.timeline_y + L.timeline_h / 2, ghost_lbl, 11, opts.text_color, 5, true)
+        local ghost_w = clamp(state.dragging.ghost_w or 76, 54, math.min(180, tl_w * 0.4))
+        local ghost_x = clamp(state.mouse_x - ghost_w / 2, tl_x, tl_x + tl_w - ghost_w)
+        local ghost_lbl = string.format("#%d -> #%d", dragged_sec_idx, drop_idx)
+        draw_rect(ass, ghost_x, tl_y + 1, ghost_w, tl_h - 2, opts.accent_color, "35", 4, opts.seg_active_border, 1.5, tl_clip)
+        draw_text(ass, ghost_x + ghost_w / 2, tl_y + tl_h / 2, ghost_lbl, font_sz - 4, opts.text_color, 5, true, "10", tl_clip)
     end
 
-    -- Playhead line + prominent grab cap mapped onto arranged timeline
+    -- Playhead: 5px radius cap at top of Ruler zone + 2px vertical line from ruler bottom to timeline bottom
     if disp_dur > 0 then
         local tl_pos = source_to_timeline(state.time_pos, state.active_section)
         local px = time_to_x(tl_pos, disp_dur)
-        local is_scrubbing = state.dragging and state.dragging.kind == "scrub"
-        local ph_hover = is_scrubbing or (
-            math.abs(state.mouse_x - px) <= 12
-            and state.mouse_y >= (L.ruler_y - 10)
-            and state.mouse_y <= (L.timeline_y + L.timeline_h + 4)
-        )
-        local line_w = ph_hover and 3 or 2
-        draw_rect(ass, px - (line_w / 2), L.ruler_y, line_w, (L.timeline_y + L.timeline_h) - L.ruler_y + 4, opts.playhead_color, "00", 0)
-        local cap_w = ph_hover and 7 or 6
-        ass:new_event()
-        ass:pos(0, 0)
-        ass:append(string.format("{\\an7\\bord1\\shad0\\1c&H%s&\\3c&H%s&\\1a&H00&}", opts.playhead_color, ph_hover and opts.seg_active_border or opts.panel_bg))
-        ass:draw_start()
-        ass:move_to(px - cap_w, L.ruler_y - 4)
-        ass:line_to(px + cap_w, L.ruler_y - 4)
-        ass:line_to(px + cap_w, L.ruler_y + 2)
-        ass:line_to(px, L.ruler_y + 9)
-        ass:line_to(px - cap_w, L.ruler_y + 2)
-        ass:draw_stop()
+        local cap_clip = { L.panel_x, ruler_y, L.panel_x + L.panel_w, ruler_y + ruler_h }
+        draw_circle(ass, px, ruler_y + 5, 5, opts.playhead_color, "00", nil, 0, cap_clip)
+        -- Stem through ruler below cap + 2px line from ruler bottom to timeline bottom
+        draw_rect(ass, px - 1, ruler_y + 9, 2, ruler_h - 9, opts.playhead_color, "00", 0, nil, 0, cap_clip)
+        draw_rect(ass, px - 1, tl_y, 2, tl_h, opts.playhead_color, "00", 0, nil, 0, { L.panel_x, tl_y, L.panel_x + L.panel_w, tl_y + tl_h })
     end
 
-    -- Hover Timestamp & Keyframe Tooltip (floats cleanly above dock, never collides with info text)
-    if disp_dur > 0 and point_in_rect(state.mouse_x, state.mouse_y, L.track_x, L.ruler_y, L.track_w, L.ruler_h + L.timeline_h + 4) then
+    -- Hover Timestamp & Keyframe Tooltip (floats cleanly above dock, outside zone boxes)
+    if disp_dur > 0 and point_in_rect(state.mouse_x, state.mouse_y, tl_x, ruler_y, tl_w, ruler_h + tl_h) then
         local raw_tl_t = x_to_time(state.mouse_x, disp_dur)
         local h_idx, h_sec, src_t = timeline_to_source(raw_tl_t)
         local s_src = h_sec and get_section_source(h_sec)
@@ -3364,198 +3717,171 @@ local function render_ui()
             end
         end
 
-        local tip_fs = tier == "mini" and 11 or 12
-        local tip_w  = math.min(L.track_w, math.max(122, math.floor(#tip_text * tip_fs * 0.64 + 18)))
-        local tip_h  = tier == "mini" and 20 or 23
-        local tip_x  = clamp(state.mouse_x - tip_w / 2, L.track_x, L.track_x + L.track_w - tip_w)
-        local tip_y  = math.max(4, L.panel_y - tip_h - 5)
+        local tip_fs = math.max(9, font_sz - 4)
+        local tip_w  = math.min(tl_w, math.max(124, math.floor(measure_mono_px(tip_text, tip_fs) + 18)))
+        local tip_h  = math.max(18, L.btn_h - 2)
+        local tip_x  = clamp(state.mouse_x - tip_w / 2, tl_x, tl_x + tl_w - tip_w)
+        local tip_y  = math.max(4, L.panel_y - tip_h - 4)
 
-        draw_rect(ass, state.mouse_x, L.ruler_y, 1, L.ruler_h + L.timeline_h, opts.text_color, "88", 0)
+        draw_rect(ass, state.mouse_x, ruler_y, 1, ruler_h + tl_h, opts.text_color, "80", 0, nil, 0, { tl_x, ruler_y, tl_x + tl_w, tl_y + tl_h })
         draw_rect(ass, tip_x, tip_y, tip_w, tip_h, opts.panel_bg, "05", 4, is_kf and opts.keyframe_color or opts.accent_color, 1)
-        draw_text(ass, tip_x + tip_w / 2, tip_y + tip_h / 2, tip_text, tip_fs, is_kf and opts.keyframe_color or opts.text_color, 5, true)
+        draw_text(ass, tip_x + tip_w / 2, tip_y + tip_h / 2, truncate_ellipsis_px(tip_text, tip_w - 8, tip_fs), tip_fs, is_kf and opts.keyframe_color or opts.text_color, 5, true, "00")
     end
 
     ----------------------------------------------------------------------------
-    -- Control & Speed Rows (Proportional Flex Layout — Zero Overlap at Any Width)
+    -- Zone 4: Action Bar Zone (Fixed 2 rows x cols, non-stretching btn_w)
     ----------------------------------------------------------------------------
+    local actions_x = L.panel_x + L.btn_gap
+    local actions_y = L.ctrl_y
+    local actions_w = L.cols * L.btn_w + (L.cols - 1) * L.btn_gap
+    push_layout_box("zone", "zone_actions", actions_x, actions_y, actions_w, L.h_actions, nil)
+
     local cur_spd = sec and sec.speed or 1.0
     local is_excluded = sec and sec.excluded or false
     local audio_tr = get_selected_audio_track()
-    local audio_lbl_full = "Audio: None"
-    local audio_lbl_short = "Aud:-"
+    local audio_lbl = "Audio: None"
     if audio_tr then
-        local tag = audio_tr.lang ~= "" and audio_tr.lang or (audio_tr.title ~= "" and truncate_text(audio_tr.title, 7) or "trk")
-        audio_lbl_full  = string.format("Audio: #%d (%s)", audio_tr.id, tag)
-        audio_lbl_short = string.format("A:#%d", audio_tr.id)
+        local tag = audio_tr.lang ~= "" and audio_tr.lang or (audio_tr.title ~= "" and audio_tr.title or "trk")
+        audio_lbl = string.format("Audio: #%d (%s)", audio_tr.id, tag)
     end
 
-    local btn_fs = tier == "full" and 13 or (tier == "compact" and 12 or 11)
-    local row1_y = L.ctrl_y
-    local row2_y = row1_y + L.btn_h + L.row_gap
-    local row3_y = row2_y + L.btn_h + L.row_gap
+    local spd_str = string.format("%.2fx", cur_spd)
+    local spd_typed = (state.speed_input_buf ~= "" and state.speed_input_buf or "_") .. "x"
+    local spd_lbl = state.speed_input_active
+        and ("Speed: " .. spd_typed)
+        or ("Speed: " .. spd_str .. " (" .. opts.speed_key .. ")")
 
-    local function make_export_btn(label_ready, weight)
-        if state.export_running then
-            return {
-                id       = "cancel_export",
-                label    = tier == "mini" and "Cancel" or "Cancel Export...",
-                weight   = weight,
-                variant  = "danger",
-                bold     = true,
-                on_click = cancel_export,
-            }
-        end
-        return {
+    local export_item
+    if state.export_running then
+        export_item = {
+            id       = "cancel_export",
+            label    = "Cancel Export",
+            variant  = "danger",
+            bold     = true,
+            on_click = cancel_export,
+        }
+    else
+        export_item = {
             id       = "export",
-            label    = (#kept == 0) and "No Cuts" or label_ready,
-            weight   = weight,
+            label    = (#kept == 0) and "No Cuts" or ("Export · " .. export_mode_full),
             variant  = "primary",
             disabled = (#kept == 0),
+            bold     = true,
             on_click = run_export,
         }
     end
 
-    if tier == "full" or tier == "compact" then
-        local full = (tier == "full")
-        local row_ctrl = {
-            { id = "play",      label = state.paused and "Play" or "Pause", weight = full and 1.15 or 1.1, on_click = function() mp.command("cycle pause") end },
-            { id = "step_back", label = "-1f",                              weight = 0.65,                on_click = function() mp.command("frame-back-step") end },
-            { id = "step_fwd",  label = "+1f",                              weight = 0.65,                on_click = function() mp.command("frame-step") end },
-            { id = "prev_sec",  label = full and "< Sec" or "<",            weight = full and 0.85 or 0.65, disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
-            { id = "next_sec",  label = full and "Sec >" or ">",            weight = full and 0.85 or 0.65, disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
-            { id = "move_left", label = full and "< Mv" or "<Mv",            weight = 0.78, disabled = #state.sections <= 1 or state.active_section <= 1, on_click = function() shift_active_section(-1) end },
-            { id = "move_right",label = full and "Mv >" or "Mv>",            weight = 0.78, disabled = #state.sections <= 1 or state.active_section >= #state.sections, on_click = function() shift_active_section(1) end },
-            { id = "split",     label = full and "Split (s)" or "Split",    weight = full and 1.2 or 1.05, on_click = split_at_playhead },
-            { id = "set_in",    label = full and "In [" or "[",             weight = full and 0.8 or 0.6,  on_click = function() set_active_boundary("start") end },
-            { id = "set_out",   label = full and "Out ]" or "]",            weight = full and 0.85 or 0.6, on_click = function() set_active_boundary("end") end },
-            { id = "exclude",   label = is_excluded and (full and "Restore" or "Keep") or (full and "Cut/Drop" or "Cut"), weight = full and 1.25 or 0.95, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
-            { id = "join_vid",  label = full and "+ Vid (j)" or "+Vid",     weight = full and 1.25 or 0.95, active = multi_clips, on_click = pick_and_add_video },
-            { id = "loop",      label = full and (state.loop_active and "Loop: ON" or "Loop: OFF") or "Loop", weight = full and 1.25 or 0.95, active = state.loop_active, on_click = toggle_loop },
-            { id = "snap",      label = full and (state.snap_keyframes and "Snap KF: ON" or "Snap KF: OFF") or "KF", weight = full and 1.4 or 0.75, active = state.snap_keyframes, on_click = toggle_snap },
-            { id = "skip_cuts", label = full and (state.skip_excluded and "Skip: ON" or "Skip: OFF") or "Skip", weight = full and 1.3 or 0.85, active = state.skip_excluded, on_click = toggle_skip_excluded },
-            { id = "reset",     label = full and "Reset" or "Rst",          weight = full and 0.95 or 0.75, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
-        }
-        layout_button_row(ass, row_ctrl, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+    -- Ordered action catalog (Row 1 -> Row 2 overflow -> Tools on Page 2+)
+    -- Page 1 always surfaces primary Export · Mode alongside playback/edit controls.
+    local core_actions = {
+        { id = "play",       label = state.paused and "Play" or "Pause", on_click = function() mp.command("cycle pause") end },
+        { id = "step_back",  label = "-1f",                              on_click = function() mp.command("frame-back-step") end },
+        { id = "step_fwd",   label = "+1f",                              on_click = function() mp.command("frame-step") end },
+        { id = "prev_sec",   label = "< Sec",                            disabled = state.active_section <= 1, on_click = function() select_section(state.active_section - 1, true) end },
+        { id = "next_sec",   label = "Sec >",                            disabled = state.active_section >= #state.sections, on_click = function() select_section(state.active_section + 1, true) end },
+        { id = "split",      label = "Split (s)",                        on_click = split_at_playhead },
+        { id = "set_in",     label = "In [",                             on_click = function() set_active_boundary("start") end },
+        { id = "set_out",    label = "Out ]",                            on_click = function() set_active_boundary("end") end },
+        { id = "exclude",    label = is_excluded and "Restore" or "Cut/Drop", active = is_excluded, on_click = toggle_exclude_active },
+        { id = "join_vid",   label = "+Vid (j)",                         active = multi_clips, on_click = pick_and_add_video },
+        { id = "loop",       label = "Loop",                             active = state.loop_active, on_click = toggle_loop },
+        { id = "snap",       label = "KF Snap",                          active = state.snap_keyframes, on_click = toggle_snap },
+        { id = "skip_cuts",  label = "Skip Cuts",                        active = state.skip_excluded, on_click = toggle_skip_excluded },
+        { id = "reset",      label = "Reset",                            on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
+        { id = "speed_input",label = spd_lbl,                            active = state.speed_input_active, disabled = not sec, on_click = function() if state.speed_input_active then exit_speed_input(true) else enter_speed_input() end end },
+        { id = "audio_cycle",label = audio_lbl,                          disabled = #state.audio_tracks == 0, on_click = cycle_audio_track },
+        { id = "mute",       label = state.mute_audio and "Muted" or "Mute", active = state.mute_audio, on_click = toggle_mute },
+        { id = "preview_out",label = "ffplay (p)",                       disabled = not state.last_export_path, on_click = preview_last_export },
+        { id = "theme",      label = "Theme (c)",                        on_click = cycle_theme },
+        { id = "help",       label = "Help (h)",                         active = state.help_open, on_click = toggle_help },
+        { id = "close",      label = "Close (" .. opts.toggle_key .. ")",on_click = function() mp.commandv("script-binding", "trimmer-toggle") end },
+        { id = "move_left",    label = "< Mv",                             disabled = #state.sections <= 1 or state.active_section <= 1, on_click = function() shift_active_section(-1) end },
+        { id = "move_right",   label = "Mv >",                             disabled = #state.sections <= 1 or state.active_section >= #state.sections, on_click = function() shift_active_section(1) end },
+        { id = "avoid_overlap",label = "No Overlap (" .. opts.avoid_overlap_key .. ")", active = state.avoid_overlap, on_click = toggle_avoid_overlap },
+    }
 
-        local spd_str = format_speed(cur_spd)
-        local spd_typed = (state.speed_input_buf ~= "" and state.speed_input_buf or "_") .. "x"
-        local spd_lbl_full = state.speed_input_active
-            and ("Speed: " .. spd_typed .. " [Ent]")
-            or ("Speed: " .. spd_str .. " (" .. opts.speed_key .. ")")
-        local spd_lbl_compact = state.speed_input_active
-            and ("Spd:" .. spd_typed)
-            or ("Spd: " .. spd_str)
+    local slots_per_page = L.cols * 2
+    local page1_non_export = slots_per_page - 2 -- Reserve col (cols-1) for Export and col (cols) for More on Page 1
+    local extra_per_page   = slots_per_page - 1 -- Reserve last slot on Pages 2..N for More
+    local remaining_after_p1 = math.max(0, #core_actions - page1_non_export)
+    local total_pages = 1 + math.ceil(remaining_after_p1 / extra_per_page)
+    state.action_page = clamp(state.action_page or 1, 1, total_pages)
 
-        local row_speed = {
-            {
-                id       = "speed_input",
-                label    = full and spd_lbl_full or spd_lbl_compact,
-                weight   = full and 2.5 or 1.85,
-                active   = state.speed_input_active,
-                disabled = not sec,
+    local page_items = {}
+    if state.action_page == 1 then
+        for idx = 1, math.min(#core_actions, page1_non_export) do
+            table.insert(page_items, core_actions[idx])
+        end
+        table.insert(page_items, export_item)
+        if total_pages > 1 then
+            table.insert(page_items, {
+                id       = "more_page",
+                label    = string.format("More 1/%d", total_pages),
                 on_click = function()
-                    if state.speed_input_active then
-                        exit_speed_input(true)
-                    else
-                        enter_speed_input()
-                    end
+                    state.action_page = 2
+                    schedule_render()
                 end,
-            },
-        }
-        table.insert(row_speed, {
-            id       = "audio_cycle",
-            label    = full and audio_lbl_full or audio_lbl_short,
-            weight   = full and 2.3 or 1.15,
-            disabled = #state.audio_tracks == 0,
-            on_click = cycle_audio_track,
-        })
-        table.insert(row_speed, {
-            id           = "mute",
-            label        = full and (state.mute_audio and "Mute: ON" or "Mute: OFF") or "Mute",
-            weight       = full and 1.45 or 1.1,
-            active       = state.mute_audio,
-            active_color = opts.btn_danger,
-            active_text  = "FFFFFF",
-            on_click     = toggle_mute,
-        })
-        table.insert(row_speed, make_export_btn(full and ("Export · " .. export_mode_short) or "Export", full and 2.45 or 1.85))
-        table.insert(row_speed, {
-            id       = "preview_out",
-            label    = full and "ffplay (p)" or "ffplay",
-            weight   = full and 1.25 or 1.1,
-            disabled = not state.last_export_path,
-            on_click = preview_last_export,
-        })
-        table.insert(row_speed, {
-            id       = "theme",
-            label    = full and ("Theme (" .. opts.theme_key .. ")") or "Clr",
-            weight   = full and 1.25 or 0.7,
-            on_click = cycle_theme,
-        })
-        table.insert(row_speed, {
-            id       = "help",
-            label    = full and ("Help (" .. opts.help_key .. ")") or "?",
-            weight   = full and 1.05 or 0.65,
-            active   = state.help_open,
-            on_click = toggle_help,
-        })
-        table.insert(row_speed, {
-            id       = "close",
-            label    = full and ("Close (" .. opts.toggle_key .. ")") or "Close",
-            weight   = full and 1.35 or 1.0,
-            on_click = function() mp.commandv("script-binding", "trimmer-toggle") end,
-        })
-        layout_button_row(ass, row_speed, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+            })
+        end
     else
-        -- Mini / Portrait tier: 3 uncluttered rows so buttons stay wide & readable even at 320px width
-        local row_a = {
-            { id = "play",      label = state.paused and "Play" or "Pause", weight = 1.3, on_click = function() mp.command("cycle pause") end },
-            { id = "step_back", label = "-1f",                              weight = 0.8, on_click = function() mp.command("frame-back-step") end },
-            { id = "step_fwd",  label = "+1f",                              weight = 0.8, on_click = function() mp.command("frame-step") end },
-            { id = "move_left", label = "<Mv",                              weight = 0.85, disabled = #state.sections <= 1 or state.active_section <= 1, on_click = function() shift_active_section(-1) end },
-            { id = "move_right",label = "Mv>",                              weight = 0.85, disabled = #state.sections <= 1 or state.active_section >= #state.sections, on_click = function() shift_active_section(1) end },
-            { id = "split",     label = "Split",                            weight = 1.15, on_click = split_at_playhead },
-            { id = "set_in",    label = "[",                                weight = 0.65, on_click = function() set_active_boundary("start") end },
-            { id = "set_out",   label = "]",                                weight = 0.65, on_click = function() set_active_boundary("end") end },
-        }
-        layout_button_row(ass, row_a, L.track_x, row1_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
-
-        local spd_str = format_speed(cur_spd)
-        local spd_typed = (state.speed_input_buf ~= "" and state.speed_input_buf or "_") .. "x"
-        local row_b = {
-            { id = "exclude",   label = is_excluded and "Keep" or "Cut", weight = 1.0, variant = is_excluded and nil or "danger", active = is_excluded, active_color = opts.btn_success, on_click = toggle_exclude_active },
-            { id = "join_vid",  label = "+Vid",                          weight = 1.0, active = multi_clips, on_click = pick_and_add_video },
-            { id = "loop",      label = "Loop",                          weight = 0.9, active = state.loop_active, on_click = toggle_loop },
-            { id = "snap",      label = "KF",                            weight = 0.75, active = state.snap_keyframes, on_click = toggle_snap },
-            {
-                id       = "speed_input",
-                label    = state.speed_input_active and ("Spd:" .. spd_typed) or ("Spd:" .. spd_str),
-                weight   = 1.65,
-                active   = state.speed_input_active,
-                disabled = not sec,
-                on_click = function()
-                    if state.speed_input_active then
-                        exit_speed_input(true)
-                    else
-                        enter_speed_input()
-                    end
-                end,
-            },
-        }
-        layout_button_row(ass, row_b, L.track_x, row2_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
-
-        local row_c = {
-            { id = "audio_cycle", label = audio_lbl_short, weight = 1.0,  disabled = #state.audio_tracks == 0, on_click = cycle_audio_track },
-            { id = "mute",        label = "Mute",          weight = 0.95, active = state.mute_audio, active_color = opts.btn_danger, active_text = "FFFFFF", on_click = toggle_mute },
-            { id = "reset",       label = "Rst",           weight = 0.75, on_click = function() init_sections(); sync_preview_speed(); schedule_render() end },
-            make_export_btn("Export (" .. export_mode_short .. ")", 2.15),
-            { id = "preview_out", label = "ffplay",        weight = 1.0,  disabled = not state.last_export_path, on_click = preview_last_export },
-            { id = "theme",       label = "Clr",           weight = 0.7,  on_click = cycle_theme },
-            { id = "help",        label = "?",             weight = 0.6,  active = state.help_open, on_click = toggle_help },
-            { id = "close",       label = "Close",         weight = 0.95, on_click = function() mp.commandv("script-binding", "trimmer-toggle") end },
-        }
-        layout_button_row(ass, row_c, L.track_x, row3_y, L.track_w, L.btn_h, L.btn_gap, btn_fs)
+        local start_idx = page1_non_export + (state.action_page - 2) * extra_per_page + 1
+        local end_idx   = math.min(#core_actions, start_idx + extra_per_page - 1)
+        for idx = start_idx, end_idx do
+            table.insert(page_items, core_actions[idx])
+        end
+        table.insert(page_items, {
+            id       = "more_page",
+            label    = string.format("More %d/%d", state.action_page, total_pages),
+            on_click = function()
+                state.action_page = (state.action_page % total_pages) + 1
+                schedule_render()
+            end,
+        })
     end
+
+    local row1_items, row2_items = {}, {}
+    for idx, item in ipairs(page_items) do
+        if idx <= L.cols then
+            table.insert(row1_items, item)
+        else
+            table.insert(row2_items, item)
+        end
+    end
+
+    local row1_y = actions_y + L.btn_gap
+    local row2_y = row1_y + L.btn_h + L.btn_gap
+    local btn_fs = font_sz - 4
+    layout_button_grid_row(ass, row1_items, actions_x, row1_y, L.btn_w, L.btn_h, L.btn_gap, L.cols, btn_fs)
+    layout_button_grid_row(ass, row2_items, actions_x, row2_y, L.btn_w, L.btn_h, L.btn_gap, L.cols, btn_fs)
+
+    ----------------------------------------------------------------------------
+    -- Zone 5: Status Badge Zone (bottom-right, height = btn_h, own row when visible)
+    ----------------------------------------------------------------------------
+    if L.has_status and state.export_status then
+        local headline, accent = get_status_badge_payload()
+        local bh = L.status_h
+        local bw = math.min(math.max(200, math.floor(L.panel_w * 0.42)), L.panel_w - L.btn_gap * 2)
+        local bx = L.panel_x + L.panel_w - L.btn_gap - bw
+        local by = L.status_y
+        local st_fs = math.max(9, font_sz - 4)
+        push_layout_box("zone", "zone_status", bx, by, bw, bh, nil)
+        draw_rect(ass, bx, by, bw, bh, opts.panel_bg, "00", 4, accent, 1)
+        draw_text(
+            ass,
+            bx + bw - 8,
+            by + bh / 2,
+            truncate_ellipsis_px(headline, math.max(24, bw - 16), st_fs),
+            st_fs,
+            accent,
+            6,
+            true,
+            "10",
+            { bx, by, bx + bw, by + bh }
+        )
+    end
+
+    -- Verify zero unintended bounding-box overlaps when debug_layout=yes
+    verify_layout_invariants(state.layout_boxes, L)
 
     if state.help_open then
         draw_help_page(ass)
@@ -3743,11 +4069,14 @@ local function apply_drag(mx)
         local slot_start = drag.slot_start or 0
         local orig_start = drag.orig_start or sec.start_time
         local raw_src_t = orig_start + (tl_t - slot_start)
-        local t = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
+        local t, did_snap = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
+        if did_snap and (not drag.linked_idx) and raw_src_t > orig_start + min_d and t <= orig_start + min_d then
+            t = raw_src_t
+        end
         local prev = state.sections[drag.sec_idx - 1]
         local lo = 0
         if drag.linked_idx and prev then
-            lo = prev.start_time + min_d
+            lo = prev.excluded and prev.start_time or (prev.start_time + min_d)
         end
         local hi = sec.end_time - min_d
         local clamped = clamp(t, lo, hi)
@@ -3778,12 +4107,15 @@ local function apply_drag(mx)
         local slot_end = drag.slot_end or total_tl_dur
         local orig_end = drag.orig_end or sec.end_time
         local raw_src_t = orig_end + (tl_t - slot_end)
-        local t = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
+        local t, did_snap = find_nearest_keyframe(raw_src_t, sec_src and sec_src.keyframes)
+        if did_snap and (not drag.linked_idx) and raw_src_t < orig_end - min_d and t >= orig_end - min_d then
+            t = raw_src_t
+        end
         local nxt = state.sections[drag.sec_idx + 1]
         local lo = sec.start_time + min_d
         local hi = max_dur
         if drag.linked_idx and nxt then
-            hi = nxt.end_time - min_d
+            hi = nxt.excluded and nxt.end_time or (nxt.end_time - min_d)
         end
         local clamped = clamp(t, lo, hi)
         if (not drag.linked_idx) and (not sec.excluded) and clamped < orig_end - min_d then
@@ -3870,6 +4202,15 @@ local function on_mouse_left(event)
                     scrub_seek_to(state.time_pos, true)
                 end
             else
+                if (finished.kind == "start" or finished.kind == "end") and finished.linked_idx then
+                    local stub = state.sections[finished.linked_idx]
+                    if stub and stub.excluded and (stub.end_time - stub.start_time) < opts.min_section_duration then
+                        table.remove(state.sections, finished.linked_idx)
+                        if state.active_section > finished.linked_idx then
+                            state.active_section = math.max(1, state.active_section - 1)
+                        end
+                    end
+                end
                 flush_pending_seek()
             end
 
@@ -4056,11 +4397,19 @@ local function enable_forced_bindings()
     bind_forced(opts.preview_export_key, "trimmer-preview-out",   guard_help(preview_last_export))
     bind_forced(opts.help_key,           "trimmer-help",          function() close_osd_picker(); toggle_help() end)
     bind_forced(opts.theme_key,          "trimmer-theme",         cycle_theme)
+    bind_forced(opts.avoid_overlap_key,  "trimmer-avoid-overlap", guard_help(toggle_avoid_overlap))
     bind_forced("?",                     "trimmer-help-qmark",    function() close_osd_picker(); toggle_help() end)
     bind_forced("F1",                    "trimmer-help-f1",       function() close_osd_picker(); toggle_help() end)
     bind_forced("1",                     "trimmer-help-tab1",     function() if state.help_open then set_help_tab(1) end end)
     bind_forced("2",                     "trimmer-help-tab2",     function() if state.help_open then set_help_tab(2) end end)
-    bind_forced("TAB",                   "trimmer-help-tabnext",  function() if state.help_open then set_help_tab(state.help_tab == 1 and 2 or 1) end end)
+    bind_forced("TAB",                   "trimmer-help-tabnext",  function()
+        if state.help_open then
+            set_help_tab(state.help_tab == 1 and 2 or 1)
+        elseif not state.osd_picker_open then
+            state.action_page = (state.action_page or 1) + 1
+            schedule_render()
+        end
+    end)
     bind_forced("ESC",                   "trimmer-close-esc",     function()
         if state.speed_input_active then
             exit_speed_input(false)
@@ -4117,6 +4466,7 @@ local function toggle_editor()
         state.osd_picker_bounds  = nil
         disable_forced_bindings()
         main_overlay:remove()
+        sync_video_margin(true)
         mp.set_property("ab-loop-a", "no")
         mp.set_property("ab-loop-b", "no")
         mp.set_property_number("speed", state.pre_editor_speed or 1.0)
@@ -4291,6 +4641,7 @@ end)
 
 mp.register_event("shutdown", function()
     stop_drag_poll()
+    sync_video_margin(true)
     if state.seek_flush_timer then
         state.seek_flush_timer:kill()
         state.seek_flush_timer = nil

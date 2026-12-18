@@ -1,6 +1,8 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
+  --font-display: "Outfit", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -8,12 +10,17 @@
 @layer base {
   :root {
     --studio-bg: #0b0e14;
+    --studio-stage: #07090d;
     --studio-surface: #131822;
     --studio-surface-2: #1b2230;
     --studio-border: #232b38;
     --studio-text: #f1f5f9;
+    --studio-text-strong: #f8fafc;
     --studio-muted: #94a3b8;
+    --studio-subtle: #cbd5e1;
     --studio-accent: #e59a3c;
+    --studio-accent-hover: #f2ae54;
+    --studio-accent-fg: #0b0e12;
   }
 
   html,
@@ -21,10 +28,35 @@
     font-family: var(--font-sans);
     background-color: var(--studio-bg);
     color: var(--studio-text);
+    line-height: 1.5;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--studio-accent);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

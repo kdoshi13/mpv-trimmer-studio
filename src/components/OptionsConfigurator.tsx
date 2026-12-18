@@ -50,7 +50,7 @@ export function OptionsConfigurator({
       <div className="lg:col-span-7 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)]">
         <div className="flex items-center justify-between border-b border-[var(--studio-border)] px-5 py-4">
           <div>
-            <h2 className="text-sm font-semibold text-[var(--studio-text-strong)]">
+            <h2 className="font-display text-sm font-semibold text-[var(--studio-text-strong)]">
               Options Table Configuration
             </h2>
             <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
@@ -60,7 +60,7 @@ export function OptionsConfigurator({
           <button
             type="button"
             onClick={() => onChange(DEFAULT_CONFIG)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:text-[var(--studio-text)] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:text-[var(--studio-text)] whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Defaults
@@ -405,6 +405,16 @@ export function OptionsConfigurator({
               <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={config.avoidVideoOverlap}
+                  onChange={(e) => update('avoidVideoOverlap', e.target.checked)}
+                  className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
+                />
+                Shrink video above OSD dock so they never overlap
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-subtle)] cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={config.disableDblclickFullscreen}
                   onChange={(e) => update('disableDblclickFullscreen', e.target.checked)}
                   className="h-4 w-4 rounded border-[var(--studio-border)] bg-[var(--studio-bg)] accent-[var(--studio-accent)]"
@@ -432,6 +442,7 @@ export function OptionsConfigurator({
                   ['speedKey', 'Speed Input'],
                   ['helpKey', 'Help'],
                   ['themeKey', 'Theme'],
+                  ['avoidOverlapKey', 'No Overlap'],
                 ] as const
               ).map(([field, label]) => (
                 <label key={field} className="block space-y-1.5">
@@ -463,11 +474,11 @@ export function OptionsConfigurator({
           <button
             type="button"
             onClick={handleCopyConf}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap shrink-0"
           >
             {copiedConf ? (
               <>
-                <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
                 Copied
               </>
             ) : (
@@ -479,29 +490,27 @@ export function OptionsConfigurator({
           </button>
         </div>
 
-        <div className="flex-1 p-5 flex flex-col justify-between gap-4">
-          <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-xs leading-6 text-[var(--studio-subtle)]">
-            {confText}
-          </pre>
+        <pre className="flex-1 overflow-x-auto bg-[var(--studio-stage)] p-5 font-mono text-xs leading-6 text-[var(--studio-subtle)]">
+          {confText}
+        </pre>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleDownloadConf}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-4 py-2 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
-              Download trimmer.conf
-            </button>
-            <button
-              type="button"
-              onClick={onDownloadLua}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-[var(--studio-accent)] px-4 py-2 text-xs font-semibold text-[var(--studio-accent-fg)] transition-colors hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Download trimmer.lua
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-3 border-t border-[var(--studio-border)] p-5">
+          <button
+            type="button"
+            onClick={handleDownloadConf}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-4 py-2 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-muted)] whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+            Download trimmer.conf
+          </button>
+          <button
+            type="button"
+            onClick={onDownloadLua}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-[var(--studio-accent)] px-4 py-2 text-xs font-semibold text-[var(--studio-accent-fg)] transition-colors hover:bg-[var(--studio-accent-hover)] whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download trimmer.lua
+          </button>
         </div>
       </div>
     </div>

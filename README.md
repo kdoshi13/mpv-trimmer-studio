@@ -1,6 +1,6 @@
-# mpv Trimmer Studio
+# mpv Trimmer
 
-A zero-dependency visual multi-segment video editor for **`mpv`** (`trimmer.lua`) paired with an interactive browser-based **OSD Simulator, Options Configurator & FFmpeg Pipeline Inspector**.
+A zero-dependency visual multi-segment video editor for **`mpv`** (`trimmer.lua`).
 
 Trim, split, exclude, speed-adjust, rearrange, and combine multiple videos directly inside `mpv` using `mp.assdraw` overlays—then export cleanly via lossless stream copy or an automatic FFmpeg filtergraph.
 
@@ -138,26 +138,13 @@ mpv-portable/
 
 ## Configuration (`script-opts/trimmer.conf`)
 
-All options can be customized directly in `portable_config/script-opts/trimmer.conf` or via the **Options Configurator** tab in the web app:
+All options can be customized directly in `portable_config/script-opts/trimmer.conf`:
 
 - **Hotkeys:** `toggle_key`, `split_key`, `set_start_key`, `set_end_key`, `delete_key`, `speed_key`, `join_key`, `move_left_key`, `move_right_key`, `play_pause_key`, `step_back_key`, `step_fwd_key`, `prev_section_key`, `next_section_key`, `snap_key`, `loop_key`, `mute_key`, `audio_cycle_key`, `export_key`, `preview_export_key`, `help_key`, `theme_key`
 - **Speed Bounds:** `min_speed=0.25`, `max_speed=8.0`
 - **Timeline & Behavior:** `snap_to_keyframes`, `snap_threshold_sec`, `skip_excluded_in_preview`, `min_section_duration`, `wheel_seek_step`, `auto_resolve_portable_bins`, `preview_after_export`, `disable_dblclick_fullscreen`
 - **Output & Encoding:** `output_dir`, `output_suffix`, `output_format`, `fallback_format`, `export_mode` (`auto` | `copy` | `reencode`), `video_encoder` (`libx264` | `libx265` | `h264_vaapi` | `hevc_vaapi`), `video_crf`, `video_preset`, `vaapi_device`, `vaapi_qp`, `audio_encoder`, `audio_bitrate`
 - **Appearance:** `theme`, `ui_scale`, `font_name`
-
----
-
-## Web Studio Development
-
-The web interface lets you test the OSD simulator with local videos, inspect live FFmpeg `-filter_complex` commands, generate customized `trimmer.conf` / `trimmer.lua` files, and browse platform setup guides.
-
-```bash
-npm install
-npm run dev      # Start dev server on http://localhost:3000
-npm run lint     # Type-check with TypeScript (tsc --noEmit)
-npm run build    # Build production bundle to dist/
-```
 
 ---
 
@@ -174,8 +161,6 @@ npm run build    # Build production bundle to dist/
 │   ├── setup-trimmer.sh                # Automated macOS/Linux/Flatpak installer
 │   └── script-opts/
 │       └── trimmer.conf                # User script options
-├── src/                                # React + TypeScript Web Studio & OSD Simulator
-├── public/                             # Favicons and static assets
 ├── CHANGELOG.md                        # Release history
 └── .github/workflows/release.yml       # Automated portable bundle release workflow
 ```

@@ -1,40 +1,3 @@
-export interface Section {
-  id: number;
-  srcIdx?: number;
-  startTime: number;
-  endTime: number;
-  speed: number;
-  excluded: boolean;
-}
-
-export interface AudioTrack {
-  id: number;
-  ffIndex: number;
-  lang: string;
-  title: string;
-}
-
-export interface VideoSource {
-  id: number;
-  filename: string;
-  duration: number;
-  width: number;
-  height: number;
-  fps: number;
-  url?: string | null;
-  keyframes: number[];
-  audioTracks: AudioTrack[];
-}
-
-export interface TimelineSlot {
-  idx: number;
-  sec: Section;
-  srcIdx: number;
-  slotStart: number;
-  slotEnd: number;
-  dur: number;
-}
-
 export type ThemeId = 'amber' | 'cyan' | 'emerald' | 'violet' | 'crimson' | 'light';
 
 export interface ThemePalette {
@@ -42,7 +5,7 @@ export interface ThemePalette {
   label: string;
   short: string;
   isLight: boolean;
-  // Web Studio workbench palette
+  // Web studio CSS tokens
   webBg: string;
   webStageBg: string;
   webSurface: string;
@@ -52,9 +15,8 @@ export interface ThemePalette {
   webTextStrong: string;
   webTextMuted: string;
   webSubtle: string;
-  // OSD Simulator & Lua palette (standard #RRGGBB for web/SVG)
+  // mpv OSD SVG tokens (standard #RRGGBB hex)
   osdPanelBg: string;
-  osdPanelAlpha: string;
   osdPanelBorder: string;
   osdTrackBg: string;
   osdText: string;
@@ -91,17 +53,16 @@ export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
     label: 'Studio Amber',
     short: 'Amb',
     isLight: false,
-    webBg: '#0B0E14',
-    webStageBg: '#07090D',
+    webBg: '#0b0e14',
+    webStageBg: '#07090d',
     webSurface: '#131822',
-    webSurfaceAlt: '#1B2230',
-    webBorder: '#232B38',
-    webText: '#F1F5F9',
-    webTextStrong: '#F8FAFC',
-    webTextMuted: '#94A3B8',
-    webSubtle: '#CBD5E1',
+    webSurfaceAlt: '#1b2230',
+    webBorder: '#232b38',
+    webText: '#f1f5f9',
+    webTextStrong: '#f8fafc',
+    webTextMuted: '#94a3b8',
+    webSubtle: '#cbd5e1',
     osdPanelBg: '#0E1318',
-    osdPanelAlpha: '18',
     osdPanelBorder: '#28313A',
     osdTrackBg: '#151B22',
     osdText: '#F0F3F5',
@@ -127,17 +88,16 @@ export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
     label: 'Arctic Cyan',
     short: 'Cyn',
     isLight: false,
-    webBg: '#070C12',
-    webStageBg: '#05080D',
-    webSurface: '#0E1722',
-    webSurfaceAlt: '#162333',
-    webBorder: '#1E2D3D',
-    webText: '#F1F5F9',
-    webTextStrong: '#F8FAFC',
-    webTextMuted: '#8BA3B8',
-    webSubtle: '#CBD5E1',
+    webBg: '#080e16',
+    webStageBg: '#05090f',
+    webSurface: '#0f1824',
+    webSurfaceAlt: '#172334',
+    webBorder: '#1e2f44',
+    webText: '#f1f5f9',
+    webTextStrong: '#f8fafc',
+    webTextMuted: '#8ba3b8',
+    webSubtle: '#cbd5e1',
     osdPanelBg: '#0B1118',
-    osdPanelAlpha: '16',
     osdPanelBorder: '#1E2D3D',
     osdTrackBg: '#111B27',
     osdText: '#F1F5F9',
@@ -163,17 +123,16 @@ export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
     label: 'Emerald Cut',
     short: 'Emr',
     isLight: false,
-    webBg: '#070F0B',
-    webStageBg: '#040906',
-    webSurface: '#0E1B15',
-    webSurfaceAlt: '#15281F',
-    webBorder: '#1F352B',
-    webText: '#ECFDF5',
-    webTextStrong: '#FFFFFF',
-    webTextMuted: '#86A898',
-    webSubtle: '#A7F3D0',
+    webBg: '#08100c',
+    webStageBg: '#050a07',
+    webSurface: '#101a14',
+    webSurfaceAlt: '#18261d',
+    webBorder: '#233529',
+    webText: '#ecfdf5',
+    webTextStrong: '#f7fef9',
+    webTextMuted: '#86a898',
+    webSubtle: '#bbf7d0',
     osdPanelBg: '#0B1410',
-    osdPanelAlpha: '16',
     osdPanelBorder: '#1F352B',
     osdTrackBg: '#111F19',
     osdText: '#ECFDF5',
@@ -199,17 +158,16 @@ export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
     label: 'Ultraviolet',
     short: 'Vio',
     isLight: false,
-    webBg: '#0B0912',
-    webStageBg: '#07050B',
-    webSurface: '#141022',
-    webSurfaceAlt: '#1E1833',
-    webBorder: '#2E2542',
-    webText: '#F5F3FF',
-    webTextStrong: '#FFFFFF',
-    webTextMuted: '#A399BA',
-    webSubtle: '#DDD6FE',
+    webBg: '#0f0a16',
+    webStageBg: '#09060e',
+    webSurface: '#181124',
+    webSurfaceAlt: '#231834',
+    webBorder: '#312246',
+    webText: '#f5f3ff',
+    webTextStrong: '#faf8ff',
+    webTextMuted: '#a399ba',
+    webSubtle: '#ddd6fe',
     osdPanelBg: '#110E1A',
-    osdPanelAlpha: '16',
     osdPanelBorder: '#2E2542',
     osdTrackBg: '#191426',
     osdText: '#F5F3FF',
@@ -235,17 +193,16 @@ export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
     label: 'Cinema Rose',
     short: 'Crm',
     isLight: false,
-    webBg: '#0E090B',
-    webStageBg: '#080506',
-    webSurface: '#181014',
-    webSurfaceAlt: '#24171D',
-    webBorder: '#38222B',
-    webText: '#FFF1F2',
-    webTextStrong: '#FFFFFF',
-    webTextMuted: '#B296A0',
-    webSubtle: '#FECDD3',
+    webBg: '#120b10',
+    webStageBg: '#0b0609',
+    webSurface: '#1c1218',
+    webSurfaceAlt: '#291a23',
+    webBorder: '#3a2430',
+    webText: '#fff1f2',
+    webTextStrong: '#fff8f9',
+    webTextMuted: '#b296a0',
+    webSubtle: '#fecdd3',
     osdPanelBg: '#140D10',
-    osdPanelAlpha: '16',
     osdPanelBorder: '#38222B',
     osdTrackBg: '#1D1317',
     osdText: '#FFF1F2',
@@ -271,17 +228,16 @@ export const THEME_PRESETS: Record<ThemeId, ThemePalette> = {
     label: 'Daylight Paper',
     short: 'Lgt',
     isLight: true,
-    webBg: '#F1F5F9',
-    webStageBg: '#E2E8F0',
-    webSurface: '#FFFFFF',
-    webSurfaceAlt: '#E2E8F0',
-    webBorder: '#CBD5E1',
-    webText: '#0F172A',
+    webBg: '#f1f5f9',
+    webStageBg: '#e2e8f0',
+    webSurface: '#ffffff',
+    webSurfaceAlt: '#f8fafc',
+    webBorder: '#cbd5e1',
+    webText: '#0f172a',
     webTextStrong: '#020617',
     webTextMuted: '#475569',
     webSubtle: '#334155',
     osdPanelBg: '#F1F5F9',
-    osdPanelAlpha: '0E',
     osdPanelBorder: '#CBD5E1',
     osdTrackBg: '#E2E8F0',
     osdText: '#0F172A',
@@ -310,22 +266,27 @@ export interface TrimmerConfig {
   setStartKey: string;
   setEndKey: string;
   deleteKey: string;
-  previewExportKey: string;
   joinKey: string;
   moveLeftKey: string;
   moveRightKey: string;
+  previewExportKey: string;
+  speedKey: string;
   helpKey: string;
   themeKey: string;
-  speedKey: string;
-  theme: ThemeId;
+  avoidOverlapKey: string;
   minSpeed: number;
   maxSpeed: number;
   snapToKeyframes: boolean;
   snapThresholdSec: number;
   skipExcludedInPreview: boolean;
+  avoidVideoOverlap: boolean;
   autoResolvePortableBins: boolean;
   previewAfterExport: boolean;
   disableDblclickFullscreen: boolean;
+  uiScale: number;
+  fontName: string;
+  debugLayout: boolean;
+  theme: ThemeId;
   outputDir: string;
   outputSuffix: string;
   outputFormat: string;
@@ -338,7 +299,6 @@ export interface TrimmerConfig {
   vaapiQp: number;
   audioEncoder: string;
   audioBitrate: string;
-  uiScale: number;
 }
 
 export const DEFAULT_CONFIG: TrimmerConfig = {
@@ -347,22 +307,27 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   setStartKey: '[',
   setEndKey: ']',
   deleteKey: 'DEL',
-  previewExportKey: 'p',
   joinKey: 'j',
   moveLeftKey: 'Alt+LEFT',
   moveRightKey: 'Alt+RIGHT',
+  previewExportKey: 'p',
+  speedKey: 'x',
   helpKey: 'h',
   themeKey: 'c',
-  speedKey: 'x',
-  theme: 'amber',
+  avoidOverlapKey: 'o',
   minSpeed: 0.25,
   maxSpeed: 8.0,
   snapToKeyframes: true,
   snapThresholdSec: 0.75,
   skipExcludedInPreview: true,
+  avoidVideoOverlap: false,
   autoResolvePortableBins: true,
   previewAfterExport: false,
   disableDblclickFullscreen: true,
+  uiScale: 1.0,
+  fontName: 'DejaVu Sans Mono',
+  debugLayout: false,
+  theme: 'amber',
   outputDir: '',
   outputSuffix: '_trimmed',
   outputFormat: '',
@@ -375,114 +340,57 @@ export const DEFAULT_CONFIG: TrimmerConfig = {
   vaapiQp: 20,
   audioEncoder: 'aac',
   audioBitrate: '192k',
-  uiScale: 1.0,
 };
 
-export interface ContainerProfile {
-  allowCopy: boolean;
-  isImage?: boolean;
-  stripAudio?: boolean;
-  evenDims?: boolean;
-  movflags?: string;
-  videoCodec?: string;
-  videoMode?: 'vp9' | 'qscale' | 'gif_palette' | 'webp' | 'apng';
-  videoQ?: string;
-  audioCodec?: string;
-  audioMode?: 'vorbis_q' | 'pcm';
-  audioQ?: string;
-  audioRate?: number;
-  audioChannels?: number;
+export interface AudioTrack {
+  id: number;
+  ffIndex: number;
+  lang: string;
+  title: string;
 }
 
-export const UNMUXABLE_INPUT_EXTS = new Set([
-  'rm', 'rmvb', 'rv',
-  'bik', 'bk2', 'smk', 'roq', 'nsv', 'nuv',
-  'flc', 'fli', 'amv', 'thp', 'str',
-  'wtv', 'dvr-ms', 'dvr', 'dat',
-  '264', 'h264', '265', 'hevc', 'ivf',
-  'm1v', 'm2v', 'mpv', 'y4m', 'yuv', 'rgb',
-  'dv', 'dif', 'mjpg', 'mjpeg', 'swf',
-]);
-
-const MP4_FAMILY_EXTS = new Set(['mp4', 'm4v', 'f4v', 'mov', '3gp', '3g2']);
-
-export const CONTAINER_PROFILES: Record<string, ContainerProfile> = {
-  mp4: { allowCopy: true, movflags: '+faststart', evenDims: true },
-  m4v: { allowCopy: true, movflags: '+faststart', evenDims: true },
-  f4v: { allowCopy: true, movflags: '+faststart', evenDims: true },
-  mov: { allowCopy: true, movflags: '+faststart', evenDims: true },
-  '3gp': { allowCopy: true, movflags: '+faststart', evenDims: true, videoCodec: 'libx264', audioCodec: 'aac', audioRate: 44100, audioChannels: 2 },
-  '3g2': { allowCopy: true, movflags: '+faststart', evenDims: true, videoCodec: 'libx264', audioCodec: 'aac', audioRate: 44100, audioChannels: 2 },
-  mkv: { allowCopy: true, evenDims: true },
-  mk3d: { allowCopy: true, evenDims: true },
-  webm: { allowCopy: true, evenDims: true, videoCodec: 'libvpx-vp9', videoMode: 'vp9', audioCodec: 'libopus', audioRate: 48000, audioChannels: 2 },
-  ogv: { allowCopy: true, evenDims: true, videoCodec: 'libtheora', videoMode: 'qscale', videoQ: '7', audioCodec: 'libvorbis', audioMode: 'vorbis_q', audioQ: '5', audioRate: 44100, audioChannels: 2 },
-  ogg: { allowCopy: true, evenDims: true, videoCodec: 'libtheora', videoMode: 'qscale', videoQ: '7', audioCodec: 'libvorbis', audioMode: 'vorbis_q', audioQ: '5', audioRate: 44100, audioChannels: 2 },
-  avi: { allowCopy: true, evenDims: true, videoCodec: 'libx264', audioCodec: 'libmp3lame', audioRate: 44100, audioChannels: 2 },
-  divx: { allowCopy: true, evenDims: true, videoCodec: 'libx264', audioCodec: 'libmp3lame', audioRate: 44100, audioChannels: 2 },
-  flv: { allowCopy: true, evenDims: true, videoCodec: 'libx264_only', audioCodec: 'aac', audioRate: 44100, audioChannels: 2 },
-  wmv: { allowCopy: true, evenDims: true, videoCodec: 'wmv2', videoMode: 'qscale', videoQ: '4', audioCodec: 'wmav2', audioRate: 44100, audioChannels: 2 },
-  asf: { allowCopy: true, evenDims: true, videoCodec: 'wmv2', videoMode: 'qscale', videoQ: '4', audioCodec: 'wmav2', audioRate: 44100, audioChannels: 2 },
-  mpg: { allowCopy: true, evenDims: true, videoCodec: 'mpeg2video', videoMode: 'qscale', videoQ: '3', audioCodec: 'mp2', audioRate: 48000, audioChannels: 2 },
-  mpeg: { allowCopy: true, evenDims: true, videoCodec: 'mpeg2video', videoMode: 'qscale', videoQ: '3', audioCodec: 'mp2', audioRate: 48000, audioChannels: 2 },
-  mpe: { allowCopy: true, evenDims: true, videoCodec: 'mpeg2video', videoMode: 'qscale', videoQ: '3', audioCodec: 'mp2', audioRate: 48000, audioChannels: 2 },
-  vob: { allowCopy: true, evenDims: true, videoCodec: 'mpeg2video', videoMode: 'qscale', videoQ: '3', audioCodec: 'mp2', audioRate: 48000, audioChannels: 2 },
-  ts: { allowCopy: true, evenDims: true, audioCodec: 'aac', audioRate: 48000 },
-  m2ts: { allowCopy: true, evenDims: true, audioCodec: 'aac', audioRate: 48000 },
-  mts: { allowCopy: true, evenDims: true, audioCodec: 'aac', audioRate: 48000 },
-  trp: { allowCopy: true, evenDims: true, audioCodec: 'aac', audioRate: 48000 },
-  tp: { allowCopy: true, evenDims: true, audioCodec: 'aac', audioRate: 48000 },
-  mxf: { allowCopy: true, evenDims: true, videoCodec: 'mpeg2video', videoMode: 'qscale', videoQ: '2', audioCodec: 'pcm_s16le', audioMode: 'pcm', audioRate: 48000, audioChannels: 2 },
-  nut: { allowCopy: true, evenDims: true },
-  gif: { allowCopy: false, isImage: true, stripAudio: true, evenDims: false, videoCodec: 'gif', videoMode: 'gif_palette' },
-  webp: { allowCopy: false, isImage: true, stripAudio: true, evenDims: false, videoCodec: 'libwebp', videoMode: 'webp' },
-  apng: { allowCopy: false, isImage: true, stripAudio: true, evenDims: false, videoCodec: 'apng', videoMode: 'apng' },
-};
-
-export interface ExportPlan {
-  mode: 'Lossless Copy' | 'Filtergraph' | 'None';
-  args: string[];
-  commandString: string;
-  filterComplex: string | null;
-  outputPath: string;
-  sourceExt: string;
-  outputExt: string;
-  keptCount: number;
-  sourceCount: number;
-  estimatedDuration: number;
+export interface VideoSource {
+  id: number;
+  filename: string;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  url: string | null;
+  keyframes: number[];
+  audioTracks: AudioTrack[];
 }
 
-export function getTimelineSlots(sections: Section[]): {
-  slots: TimelineSlot[];
-  totalDuration: number;
-} {
-  let cursor = 0;
-  const slots: TimelineSlot[] = sections.map((sec, idx) => {
-    const dur = Math.max(0.05, sec.endTime - sec.startTime);
-    const slot: TimelineSlot = {
-      idx,
-      sec,
-      srcIdx: sec.srcIdx ?? 1,
-      slotStart: cursor,
-      slotEnd: cursor + dur,
-      dur,
-    };
-    cursor += dur;
-    return slot;
-  });
-  return { slots, totalDuration: cursor };
+export interface Section {
+  id: number;
+  srcIdx?: number;
+  startTime: number;
+  endTime: number;
+  speed: number;
+  excluded: boolean;
+}
+
+export interface TimelineSlot {
+  idx: number;
+  sec: Section;
+  srcIdx: number;
+  dur: number;
+  slotStart: number;
+  slotEnd: number;
 }
 
 export function clamp(val: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, val));
+  if (val < lo) return lo;
+  if (val > hi) return hi;
+  return val;
 }
 
 export function formatTime(sec: number, showMs = false): string {
-  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
-  let ms = Math.round((safe - Math.floor(safe)) * 1000);
+  const s = Math.max(0, sec || 0);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = Math.floor(s % 60);
+  let ms = Math.floor((s - Math.floor(s)) * 1000 + 0.5);
   let adjSecs = secs;
   if (ms >= 1000) {
     ms = 0;
@@ -490,7 +398,6 @@ export function formatTime(sec: number, showMs = false): string {
   }
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const pad3 = (n: number) => String(n).padStart(3, '0');
-
   if (hrs > 0) {
     return showMs
       ? `${pad2(hrs)}:${pad2(mins)}:${pad2(adjSecs)}.${pad3(ms)}`
@@ -502,46 +409,62 @@ export function formatTime(sec: number, showMs = false): string {
 }
 
 export function formatTimeShort(sec: number): string {
-  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
+  const s = Math.max(0, sec || 0);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = Math.floor(s % 60);
   const pad2 = (n: number) => String(n).padStart(2, '0');
-  return hrs > 0 ? `${hrs}:${pad2(mins)}:${pad2(secs)}` : `${pad2(mins)}:${pad2(secs)}`;
+  if (hrs > 0) {
+    return `${hrs}:${pad2(mins)}:${pad2(secs)}`;
+  }
+  return `${pad2(mins)}:${pad2(secs)}`;
 }
 
 export function formatSpeed(spd: number): string {
-  const rounded1 = Math.round(spd * 10) / 10;
-  if (Math.abs(spd - rounded1) < 0.005) {
-    return `${rounded1.toFixed(1)}x`;
+  if (Math.abs(spd - Math.round(spd * 10) / 10) < 0.005) {
+    return `${spd.toFixed(1)}x`;
   }
   return `${spd.toFixed(2)}x`;
+}
+
+export function getTimelineSlots(sections: Section[]): {
+  slots: TimelineSlot[];
+  totalDuration: number;
+} {
+  let cursor = 0;
+  const slots: TimelineSlot[] = sections.map((sec, idx) => {
+    const dur = Math.max(0.05, sec.endTime - sec.startTime);
+    const slotStart = cursor;
+    const slotEnd = cursor + dur;
+    cursor = slotEnd;
+    return {
+      idx,
+      sec,
+      srcIdx: sec.srcIdx ?? 1,
+      dur,
+      slotStart,
+      slotEnd,
+    };
+  });
+  return { slots, totalDuration: cursor };
 }
 
 export function findNearestKeyframe(
   t: number,
   keyframes: number[],
-  snapEnabled: boolean,
+  enabled: boolean,
   thresholdSec: number
 ): { time: number; snapped: boolean } {
-  if (!snapEnabled || keyframes.length === 0) {
+  if (!enabled || keyframes.length === 0) {
     return { time: t, snapped: false };
   }
-  let lo = 0;
-  let hi = keyframes.length - 1;
-  while (lo < hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (keyframes[mid] < t) lo = mid + 1;
-    else hi = mid;
-  }
-  let best = keyframes[lo];
+  let best = keyframes[0];
   let bestDiff = Math.abs(best - t);
-  if (lo > 0) {
-    const prev = keyframes[lo - 1];
-    const prevDiff = Math.abs(prev - t);
-    if (prevDiff < bestDiff) {
-      best = prev;
-      bestDiff = prevDiff;
+  for (let i = 1; i < keyframes.length; i++) {
+    const diff = Math.abs(keyframes[i] - t);
+    if (diff < bestDiff) {
+      best = keyframes[i];
+      bestDiff = diff;
     }
   }
   if (bestDiff <= thresholdSec) {
@@ -550,495 +473,328 @@ export function findNearestKeyframe(
   return { time: t, snapped: false };
 }
 
-export function buildAtempoChain(speed: number): string {
-  if (Math.abs(speed - 1.0) < 0.0005) return '';
-  const parts: string[] = [];
-  let rem = speed;
-  while (rem > 2.0001) {
-    parts.push('atempo=2.0');
-    rem /= 2.0;
+const UNMUXABLE_EXTS = new Set([
+  'rm', 'rmvb', 'rv', 'bik', 'bk2', 'smk', 'roq', 'nsv', 'nuv',
+  'flc', 'fli', 'amv', 'thp', 'str', 'wtv', 'dvr-ms', 'dvr', 'dat',
+  '264', 'h264', '265', 'hevc', 'ivf', 'm1v', 'm2v', 'mpv', 'y4m',
+  'yuv', 'rgb', 'dv', 'dif', 'mjpg', 'mjpeg', 'swf',
+]);
+
+const KNOWN_MUXABLE_EXTS = new Set([
+  'mp4', 'm4v', 'f4v', 'mov', '3gp', '3g2', 'mkv', 'mk3d',
+  'webm', 'ogv', 'ogg', 'avi', 'divx', 'flv', 'wmv', 'asf',
+  'mpg', 'mpeg', 'mpe', 'vob', 'ts', 'm2ts', 'mts', 'trp', 'tp',
+  'mxf', 'nut', 'gif', 'webp', 'apng',
+]);
+
+function buildAtempoChain(speed: number): string {
+  const filters: string[] = [];
+  let s = speed;
+  while (s > 2.0) {
+    filters.push('atempo=2.0');
+    s /= 2.0;
   }
-  while (rem < 0.4999) {
-    parts.push('atempo=0.5');
-    rem /= 0.5;
+  while (s < 0.5) {
+    filters.push('atempo=0.5');
+    s /= 0.5;
   }
-  if (Math.abs(rem - 1.0) > 0.0005) {
-    parts.push(`atempo=${rem.toFixed(6)}`);
-  }
-  return parts.length > 0 ? `,${parts.join(',')}` : '';
+  filters.push(`atempo=${s.toFixed(4)}`);
+  return filters.join(',');
 }
 
-function shellQuote(arg: string): string {
-  if (/^[a-zA-Z0-9_./:=+-]+$/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '\\"')}"`;
-}
-
-export function resolveOutputFormat(
-  srcExt: string,
-  outputFormat: string,
-  fallbackFormat: string
-): { srcExt: string; outExt: string } {
-  const cleanSrc = (srcExt || 'mp4').replace(/^\./, '').toLowerCase();
-  const explicit = (outputFormat || '').trim().replace(/^\./, '').toLowerCase();
-  if (explicit) {
-    return { srcExt: cleanSrc, outExt: explicit };
-  }
-  const fallback = (fallbackFormat || 'mp4').trim().replace(/^\./, '').toLowerCase() || 'mp4';
-  if (UNMUXABLE_INPUT_EXTS.has(cleanSrc) || !CONTAINER_PROFILES[cleanSrc]) {
-    return { srcExt: cleanSrc, outExt: fallback };
-  }
-  return { srcExt: cleanSrc, outExt: cleanSrc };
-}
-
-export function canUseFastCopy(
-  kept: Section[],
-  srcExt: string,
-  outExt: string,
-  exportMode: TrimmerConfig['exportMode']
-): boolean {
-  if (exportMode === 'reencode') return false;
-  if (kept.length !== 1) return false;
-  const uniqueSources = new Set(kept.map((s) => s.srcIdx ?? 1));
-  if (uniqueSources.size > 1) return false;
-  if (Math.abs(kept[0].speed - 1.0) >= 0.0005) return false;
-
-  const profile = CONTAINER_PROFILES[outExt];
-  if (profile && !profile.allowCopy) return false;
-  if (exportMode === 'copy') return true;
-  if (UNMUXABLE_INPUT_EXTS.has(srcExt)) return false;
-
-  if (srcExt === outExt) return true;
-  if (MP4_FAMILY_EXTS.has(srcExt) && MP4_FAMILY_EXTS.has(outExt)) return true;
-  if (outExt === 'mkv') return true;
-  return false;
+export interface ExportPlan {
+  mode: 'No Kept Sections' | 'Lossless Copy' | 'Filtergraph';
+  keptCount: number;
+  sourceExt: string;
+  outputExt: string;
+  outputPath: string;
+  estimatedDuration: number;
+  commandString: string;
+  filterComplex: string | null;
 }
 
 export function buildExportPlan(params: {
   sections: Section[];
   inputFile: string;
-  sources?: VideoSource[];
-  activeSourceIdx?: number;
+  sources: VideoSource[];
+  activeSourceIdx: number;
   muteAudio: boolean;
   audioTracks: AudioTrack[];
-  selectedAid: number | null;
+  selectedAid: number;
   config: TrimmerConfig;
 }): ExportPlan {
-  const {
-    sections,
-    inputFile,
-    sources,
-    activeSourceIdx = 1,
-    muteAudio,
-    audioTracks,
-    selectedAid,
-    config,
-  } = params;
+  const { sections, inputFile, sources, muteAudio, audioTracks, selectedAid, config } = params;
+  const kept = sections.filter((s) => !s.excluded);
+  const parts = inputFile.split('.');
+  const rawExt = (parts.length > 1 ? parts[parts.length - 1] : 'mp4').toLowerCase();
+  const baseName = parts.length > 1 ? parts.slice(0, -1).join('.') : inputFile;
+  const explicitOut = config.outputFormat.replace(/^\./, '').trim().toLowerCase();
+  const fallback = config.fallbackFormat.replace(/^\./, '').trim().toLowerCase() || 'mp4';
+  const outputExt =
+    explicitOut !== ''
+      ? explicitOut
+      : UNMUXABLE_EXTS.has(rawExt) || !KNOWN_MUXABLE_EXTS.has(rawExt)
+        ? fallback
+        : rawExt;
 
-  const sourceList: VideoSource[] =
-    sources && sources.length > 0
-      ? sources
-      : [
-          {
-            id: 1,
-            filename: inputFile,
-            duration: 60,
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            keyframes: [],
-            audioTracks,
-          },
-        ];
-
-  const kept = sections.filter((s) => !s.excluded && s.endTime - s.startTime >= 0.05);
-  const primaryFile = sourceList[0]?.filename || inputFile;
-
-  const extMatch = primaryFile.match(/^(.*)\.([^.]+)$/);
-  const baseName = extMatch ? extMatch[1] : primaryFile;
-  const rawExt = extMatch ? extMatch[2] : 'mp4';
-  const { srcExt, outExt } = resolveOutputFormat(
-    rawExt,
-    config.outputFormat,
-    config.fallbackFormat
-  );
-  const profile = CONTAINER_PROFILES[outExt] ?? CONTAINER_PROFILES.mp4;
-
+  const suffix = sources.length > 1 ? `${config.outputSuffix}_combined` : config.outputSuffix;
   const dirPrefix = config.outputDir.trim()
-    ? `${config.outputDir.trim().replace(/\/+$/, '')}/`
+    ? `${config.outputDir.trim().replace(/[\\/]+$/, '')}/`
     : '';
-  const suffix =
-    sourceList.length > 1 ? `${config.outputSuffix}_combined` : config.outputSuffix;
-  const outputPath = `${dirPrefix}${baseName}${suffix}.${outExt}`;
-
-  const usedSourceSet = new Set(kept.map((s) => s.srcIdx ?? 1));
-
-  if (kept.length === 0) {
-    return {
-      mode: 'None',
-      args: [],
-      commandString: '# No kept sections available for export.',
-      filterComplex: null,
-      outputPath,
-      sourceExt: srcExt,
-      outputExt: outExt,
-      keptCount: 0,
-      sourceCount: sourceList.length,
-      estimatedDuration: 0,
-    };
-  }
+  const outputPath = `${dirPrefix}${baseName}${suffix}.${outputExt}`;
 
   const estimatedDuration = kept.reduce(
-    (sum, s) => sum + (s.endTime - s.startTime) / s.speed,
+    (acc, s) => acc + Math.max(0, s.endTime - s.startTime) / s.speed,
     0
   );
 
-  // Fast path: single kept section from single video at 1.0x speed -> lossless stream copy
-  if (canUseFastCopy(kept, srcExt, outExt, config.exportMode)) {
-    const sec = kept[0];
-    const sIdx = sec.srcIdx ?? 1;
-    const secSrc = sourceList[sIdx - 1] ?? sourceList[0];
-    const inFile = secSrc?.filename || primaryFile;
-    const srcAudioTracks = secSrc?.audioTracks ?? audioTracks;
-    const hasAudio = !profile.stripAudio && !muteAudio && srcAudioTracks.length > 0;
-    const audioTrack =
-      (sIdx === activeSourceIdx
-        ? srcAudioTracks.find((t) => t.id === selectedAid)
-        : undefined) ??
-      srcAudioTracks[0] ??
-      null;
-    const audioIdx = audioTrack ? audioTrack.ffIndex : 0;
-
-    const dur = Math.max(0.01, sec.endTime - sec.startTime);
-    const args = [
-      'ffmpeg',
-      '-y',
-      '-fflags',
-      '+genpts',
-      '-ss',
-      sec.startTime.toFixed(6),
-      '-i',
-      inFile,
-      '-t',
-      dur.toFixed(6),
-      '-map',
-      '0:v:0',
-    ];
-    if (hasAudio) {
-      args.push('-map', `0:a:${audioIdx}?`);
-    } else {
-      args.push('-an');
-    }
-    args.push('-sn', '-dn', '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-max_muxing_queue_size', '4096');
-    if (profile.movflags) {
-      args.push('-movflags', profile.movflags);
-    }
-    args.push(outputPath);
-
+  if (kept.length === 0) {
     return {
-      mode: 'Lossless Copy',
-      args,
-      commandString: args.map(shellQuote).join(' '),
-      filterComplex: null,
+      mode: 'No Kept Sections',
+      keptCount: 0,
+      sourceExt: rawExt,
+      outputExt,
       outputPath,
-      sourceExt: srcExt,
-      outputExt: outExt,
-      keptCount: 1,
-      sourceCount: usedSourceSet.size,
-      estimatedDuration,
+      estimatedDuration: 0,
+      commandString: '# All sections are currently cut/dropped. Restore at least one section to export.',
+      filterComplex: null,
     };
   }
 
-  // Multi-input deduplication: collect unique input files referenced by kept sections
-  const inputFiles: string[] = [];
-  const srcToInIdx = new Map<number, number>();
-  let anyAudio = false;
+  const uniqueSrcs = new Set(kept.map((s) => s.srcIdx ?? 1));
+  const isImageFmt = outputExt === 'gif' || outputExt === 'webp' || outputExt === 'apng';
+  const singleCopyEligible =
+    config.exportMode !== 'reencode' &&
+    !isImageFmt &&
+    kept.length === 1 &&
+    uniqueSrcs.size === 1 &&
+    Math.abs(kept[0].speed - 1.0) < 0.005 &&
+    !UNMUXABLE_EXTS.has(rawExt) &&
+    outputExt === rawExt &&
+    !muteAudio;
 
-  for (const sec of kept) {
-    const sIdx = sec.srcIdx ?? 1;
-    const secSrc = sourceList[sIdx - 1] ?? sourceList[0];
-    if (!srcToInIdx.has(sIdx)) {
-      srcToInIdx.set(sIdx, inputFiles.length);
-      inputFiles.push(secSrc?.filename || primaryFile);
-    }
-    const aList = secSrc?.audioTracks ?? [];
-    if (!profile.stripAudio && !muteAudio && aList.length > 0) {
-      anyAudio = true;
-    }
+  const trackObj = audioTracks.find((t) => t.id === selectedAid);
+  const aFfIdx = trackObj?.ffIndex ?? 0;
+
+  if (singleCopyEligible) {
+    const s = kept[0];
+    const src = sources[(s.srcIdx ?? 1) - 1] ?? sources[0];
+    const cmd = [
+      'ffmpeg -hide_banner -y',
+      `-ss ${s.startTime.toFixed(4)}`,
+      `-to ${s.endTime.toFixed(4)}`,
+      `-i "${src.filename}"`,
+      '-map 0:v:0?',
+      muteAudio ? '-an' : `-map 0:a:${aFfIdx}?`,
+      '-c copy',
+      '-avoid_negative_ts make_zero',
+      `"${outputPath}"`,
+    ].join(' ');
+    return {
+      mode: 'Lossless Copy',
+      keptCount: kept.length,
+      sourceExt: rawExt,
+      outputExt,
+      outputPath,
+      estimatedDuration,
+      commandString: cmd,
+      filterComplex: null,
+    };
   }
 
-  const multiInput = inputFiles.length > 1;
-  const refSrc = sourceList[(kept[0].srcIdx ?? 1) - 1] ?? sourceList[0];
-  const targetW = Math.max(2, Math.floor((refSrc?.width || 1920) / 2) * 2);
-  const targetH = Math.max(2, Math.floor((refSrc?.height || 1080) / 2) * 2);
-  const targetFps = clamp(refSrc?.fps || 30, 1, 120);
-
-  // Filtergraph path (supports multi-video combine, drag-reordered cuts, speeds, and universal containers)
-  const chains: string[] = [];
+  // Filtergraph pipeline
+  const stages: string[] = [];
   const concatInputs: string[] = [];
+  const targetW = sources[0]?.width ?? 1920;
+  const targetH = sources[0]?.height ?? 1080;
+  const includeAudio = !muteAudio && !isImageFmt;
 
-  kept.forEach((sec, idx) => {
-    const sIdx = sec.srcIdx ?? 1;
-    const inIdx = srcToInIdx.get(sIdx) ?? 0;
-    const secSrc = sourceList[sIdx - 1] ?? sourceList[0];
-    const aList = secSrc?.audioTracks ?? [];
-    const audioTrack =
-      (sIdx === activeSourceIdx
-        ? aList.find((t) => t.id === selectedAid)
-        : undefined) ??
-      aList[0] ??
-      null;
-    const audioIdx = audioTrack ? audioTrack.ffIndex : 0;
+  kept.forEach((s, i) => {
+    const inIdx = Math.max(0, (s.srcIdx ?? 1) - 1);
+    const vLbl = `v${i}`;
+    const vPts = (1 / s.speed).toFixed(5);
+    const vFilter = [
+      `[${inIdx}:v]trim=start=${s.startTime.toFixed(4)}:end=${s.endTime.toFixed(4)}`,
+      'setpts=PTS-STARTPTS',
+      `setpts=${vPts}*PTS`,
+      `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`,
+      `pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2`,
+      'format=yuv420p',
+    ].join(',') + `[${vLbl}]`;
+    stages.push(vFilter);
+    concatInputs.push(`[${vLbl}]`);
 
-    const normV = multiInput
-      ? `,scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${targetFps.toFixed(
-          3
-        )},format=yuv420p`
-      : '';
-
-    chains.push(
-      `[${inIdx}:v:0]trim=start=${sec.startTime.toFixed(6)}:end=${sec.endTime.toFixed(
-        6
-      )},setpts=(PTS-STARTPTS)/${sec.speed.toFixed(6)}${normV}[v${idx}]`
-    );
-
-    if (anyAudio) {
-      if (aList.length > 0) {
-        const atempo = buildAtempoChain(sec.speed);
-        const normA = multiInput
-          ? ',aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
-          : '';
-        chains.push(
-          `[${inIdx}:a:${audioIdx}]atrim=start=${sec.startTime.toFixed(
-            6
-          )}:end=${sec.endTime.toFixed(6)},asetpts=PTS-STARTPTS${atempo}${normA}[a${idx}]`
-        );
-      } else {
-        const adjD = Math.max(0.01, (sec.endTime - sec.startTime) / sec.speed);
-        chains.push(
-          `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=${adjD.toFixed(6)}[a${idx}]`
-        );
-      }
-      concatInputs.push(`[v${idx}][a${idx}]`);
-    } else {
-      concatInputs.push(`[v${idx}]`);
+    if (includeAudio) {
+      const aLbl = `a${i}`;
+      const atempo = Math.abs(s.speed - 1.0) > 0.005 ? `,${buildAtempoChain(s.speed)}` : '';
+      stages.push(
+        `[${inIdx}:a:${aFfIdx}]atrim=start=${s.startTime.toFixed(4)}:end=${s.endTime.toFixed(4)},asetpts=PTS-STARTPTS${atempo},aformat=sample_rates=48000:channel_layouts=stereo[${aLbl}]`
+      );
+      concatInputs.push(`[${aLbl}]`);
     }
   });
 
-  let vCodec: string = config.videoEncoder;
-  if (profile.videoCodec === 'libx264_only') {
-    vCodec = config.videoEncoder === 'h264_vaapi' ? 'h264_vaapi' : 'libx264';
-  } else if (profile.videoCodec) {
-    vCodec = profile.videoCodec;
-  }
-
-  const isVaapi = vCodec.endsWith('_vaapi');
-  const concatLine = anyAudio
-    ? `${concatInputs.join('')}concat=n=${kept.length}:v=1:a=1[outv][outa]`
-    : `${concatInputs.join('')}concat=n=${kept.length}:v=1:a=0[outv]`;
-  chains.push(concatLine);
-
-  let vOutLabel = '[outv]';
-  if (profile.videoMode === 'gif_palette') {
-    chains.push(
-      '[outv]split[g0][g1];[g0]palettegen=stats_mode=diff[pal];[g1][pal]paletteuse=dither=bayer:bayer_scale=5[outv_gif]'
-    );
-    vOutLabel = '[outv_gif]';
-  } else if (isVaapi) {
-    chains.push('[outv]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12,hwupload[outv_hw]');
-    vOutLabel = '[outv_hw]';
-  } else if (profile.evenDims !== false) {
-    chains.push('[outv]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[outv_fmt]');
-    vOutLabel = '[outv_fmt]';
-  }
-
-  const filterComplex = chains.join(';');
-  const args = ['ffmpeg', '-y', '-fflags', '+genpts'];
-  if (isVaapi) {
-    args.push('-vaapi_device', config.vaapiDevice);
-  }
-  for (const ipath of inputFiles) {
-    args.push('-i', ipath);
-  }
-  args.push('-filter_complex', filterComplex, '-map', vOutLabel);
-
-  if (anyAudio) {
-    args.push('-map', '[outa]');
-  } else {
-    args.push('-an');
-  }
-
-  args.push('-c:v', vCodec);
-  if (profile.videoMode === 'gif_palette') {
-    args.push('-loop', '0');
-  } else if (profile.videoMode === 'webp') {
-    args.push('-lossless', '0', '-q:v', '75', '-loop', '0');
-  } else if (profile.videoMode === 'apng') {
-    args.push('-plays', '0');
-  } else if (profile.videoMode === 'vp9') {
-    args.push(
-      '-crf',
-      String(config.videoCrf),
-      '-b:v',
-      '0',
-      '-deadline',
-      'good',
-      '-row-mt',
-      '1',
-      '-pix_fmt',
-      'yuv420p'
-    );
-  } else if (profile.videoMode === 'qscale') {
-    args.push('-q:v', profile.videoQ ?? '4', '-pix_fmt', 'yuv420p');
-  } else if (isVaapi) {
-    args.push('-qp', String(config.vaapiQp));
-  } else {
-    args.push(
-      '-crf',
-      String(config.videoCrf),
-      '-preset',
-      config.videoPreset,
-      '-pix_fmt',
-      'yuv420p'
+  if (kept.length > 1 || includeAudio) {
+    stages.push(
+      `${concatInputs.join('')}concat=n=${kept.length}:v=1:a=${includeAudio ? 1 : 0}[vout]${includeAudio ? '[aout]' : ''}`
     );
   }
 
-  if (anyAudio) {
-    const aCodec = profile.audioCodec ?? config.audioEncoder;
-    args.push('-c:a', aCodec);
-    if (profile.audioMode === 'vorbis_q') {
-      args.push('-q:a', profile.audioQ ?? '5');
-    } else if (profile.audioMode !== 'pcm' && aCodec !== 'pcm_s16le') {
-      args.push('-b:a', config.audioBitrate);
-    }
-    if (profile.audioRate) {
-      args.push('-ar', String(profile.audioRate));
-    }
-    if (profile.audioChannels) {
-      args.push('-ac', String(profile.audioChannels));
-    }
-  }
+  const filterComplex = stages.join(';');
+  const inputsArg = sources.map((s) => `-i "${s.filename}"`).join(' ');
+  const mapOut =
+    kept.length > 1 || includeAudio
+      ? includeAudio
+        ? '-map "[vout]" -map "[aout]"'
+        : '-map "[vout]"'
+      : '-map "[v0]"';
 
-  if (!profile.isImage) {
-    args.push('-max_muxing_queue_size', '4096');
-  }
-  if (profile.movflags) {
-    args.push('-movflags', profile.movflags);
-  }
-  args.push(outputPath);
+  const encodeArgs = isImageFmt
+    ? `-f ${outputExt}`
+    : config.videoEncoder.endsWith('_vaapi')
+      ? `-vaapi_device ${config.vaapiDevice} -c:v ${config.videoEncoder} -qp ${config.vaapiQp}`
+      : `-c:v ${config.videoEncoder} -crf ${config.videoCrf} -preset ${config.videoPreset} -pix_fmt yuv420p`;
+
+  const audioArgs = includeAudio
+    ? `-c:a ${config.audioEncoder} -b:a ${config.audioBitrate}`
+    : '-an';
+
+  const commandString = [
+    'ffmpeg -hide_banner -y',
+    inputsArg,
+    `-filter_complex "${filterComplex}"`,
+    mapOut,
+    encodeArgs,
+    audioArgs,
+    `"${outputPath}"`,
+  ].join(' ');
 
   return {
     mode: 'Filtergraph',
-    args,
-    commandString: args.map(shellQuote).join(' '),
-    filterComplex,
-    outputPath,
-    sourceExt: srcExt,
-    outputExt: outExt,
     keptCount: kept.length,
-    sourceCount: inputFiles.length,
+    sourceExt: rawExt,
+    outputExt,
+    outputPath,
     estimatedDuration,
+    commandString,
+    filterComplex,
   };
 }
 
-export function generateConfFile(cfg: TrimmerConfig): string {
-  return [
-    '# Place at <mpv-portable>/portable_config/script-opts/trimmer.conf',
-    `toggle_key=${cfg.toggleKey}`,
-    `split_key=${cfg.splitKey}`,
-    `set_start_key=${cfg.setStartKey}`,
-    `set_end_key=${cfg.setEndKey}`,
-    `delete_key=${cfg.deleteKey}`,
-    `preview_export_key=${cfg.previewExportKey}`,
-    `join_key=${cfg.joinKey}`,
-    `move_left_key=${cfg.moveLeftKey}`,
-    `move_right_key=${cfg.moveRightKey}`,
-    `help_key=${cfg.helpKey}`,
-    `theme_key=${cfg.themeKey}`,
-    `speed_key=${cfg.speedKey}`,
-    `theme=${cfg.theme}`,
-    `min_speed=${cfg.minSpeed}`,
-    `max_speed=${cfg.maxSpeed}`,
-    `snap_to_keyframes=${cfg.snapToKeyframes ? 'yes' : 'no'}`,
-    `snap_threshold_sec=${cfg.snapThresholdSec}`,
-    `skip_excluded_in_preview=${cfg.skipExcludedInPreview ? 'yes' : 'no'}`,
-    `auto_resolve_portable_bins=${cfg.autoResolvePortableBins ? 'yes' : 'no'}`,
-    `preview_after_export=${cfg.previewAfterExport ? 'yes' : 'no'}`,
-    `disable_dblclick_fullscreen=${cfg.disableDblclickFullscreen ? 'yes' : 'no'}`,
-    `output_dir=${cfg.outputDir}`,
-    `output_suffix=${cfg.outputSuffix}`,
-    `output_format=${cfg.outputFormat}`,
-    `fallback_format=${cfg.fallbackFormat}`,
-    `export_mode=${cfg.exportMode}`,
-    `video_encoder=${cfg.videoEncoder}`,
-    `video_crf=${cfg.videoCrf}`,
-    `video_preset=${cfg.videoPreset}`,
-    `vaapi_device=${cfg.vaapiDevice}`,
-    `vaapi_qp=${cfg.vaapiQp}`,
-    `audio_encoder=${cfg.audioEncoder}`,
-    `audio_bitrate=${cfg.audioBitrate}`,
-    `ui_scale=${cfg.uiScale}`,
-  ].join('\n');
+function luaQuote(val: string): string {
+  return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-export function applyConfigToLua(baseLua: string, cfg: TrimmerConfig): string {
-  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const replacements: Array<[RegExp, string]> = [
-    [/toggle_key\s*=\s*"[^"]*"/, `toggle_key        = "${esc(cfg.toggleKey)}"`],
-    [/split_key\s*=\s*"[^"]*"/, `split_key         = "${esc(cfg.splitKey)}"`],
-    [/set_start_key\s*=\s*"[^"]*"/, `set_start_key     = "${esc(cfg.setStartKey)}"`],
-    [/set_end_key\s*=\s*"[^"]*"/, `set_end_key       = "${esc(cfg.setEndKey)}"`],
-    [/delete_key\s*=\s*"[^"]*"/, `delete_key        = "${esc(cfg.deleteKey)}"`],
-    [
-      /preview_export_key\s*=\s*"[^"]*"/,
-      `preview_export_key = "${esc(cfg.previewExportKey)}"`,
-    ],
-    [/join_key\s*=\s*"[^"]*"/, `join_key          = "${esc(cfg.joinKey)}"`],
-    [/move_left_key\s*=\s*"[^"]*"/, `move_left_key     = "${esc(cfg.moveLeftKey)}"`],
-    [/move_right_key\s*=\s*"[^"]*"/, `move_right_key    = "${esc(cfg.moveRightKey)}"`],
-    [/help_key\s*=\s*"[^"]*"/, `help_key          = "${esc(cfg.helpKey)}"`],
-    [/theme_key\s*=\s*"[^"]*"/, `theme_key         = "${esc(cfg.themeKey)}"`],
-    [/speed_key\s*=\s*"[^"]*"/, `speed_key         = "${esc(cfg.speedKey)}"`],
-    [/theme\s*=\s*"[^"]*"/, `theme              = "${esc(cfg.theme)}"`],
-    [/min_speed\s*=\s*[\d.]+/, `min_speed         = ${cfg.minSpeed}`],
-    [/max_speed\s*=\s*[\d.]+/, `max_speed         = ${cfg.maxSpeed}`],
-    [
-      /snap_to_keyframes\s*=\s*(true|false)/,
-      `snap_to_keyframes        = ${cfg.snapToKeyframes ? 'true' : 'false'}`,
-    ],
-    [
-      /snap_threshold_sec\s*=\s*[\d.]+/,
-      `snap_threshold_sec       = ${cfg.snapThresholdSec}`,
-    ],
-    [
-      /skip_excluded_in_preview\s*=\s*(true|false)/,
-      `skip_excluded_in_preview = ${cfg.skipExcludedInPreview ? 'true' : 'false'}`,
-    ],
-    [
-      /auto_resolve_portable_bins\s*=\s*(true|false)/,
-      `auto_resolve_portable_bins = ${cfg.autoResolvePortableBins ? 'true' : 'false'}`,
-    ],
-    [
-      /preview_after_export\s*=\s*(true|false)/,
-      `preview_after_export     = ${cfg.previewAfterExport ? 'true' : 'false'}`,
-    ],
-    [
-      /disable_dblclick_fullscreen\s*=\s*(true|false)/,
-      `disable_dblclick_fullscreen = ${cfg.disableDblclickFullscreen ? 'true' : 'false'}`,
-    ],
-    [/output_dir\s*=\s*"[^"]*"/, `output_dir        = "${esc(cfg.outputDir)}"`],
-    [/output_suffix\s*=\s*"[^"]*"/, `output_suffix     = "${esc(cfg.outputSuffix)}"`],
-    [/output_format\s*=\s*"[^"]*"/, `output_format     = "${esc(cfg.outputFormat)}"`],
-    [/fallback_format\s*=\s*"[^"]*"/, `fallback_format   = "${esc(cfg.fallbackFormat)}"`],
-    [/export_mode\s*=\s*"[^"]*"/, `export_mode       = "${esc(cfg.exportMode)}"`],
-    [/video_encoder\s*=\s*"[^"]*"/, `video_encoder     = "${esc(cfg.videoEncoder)}"`],
-    [/video_crf\s*=\s*\d+/, `video_crf         = ${cfg.videoCrf}`],
-    [/video_preset\s*=\s*"[^"]*"/, `video_preset      = "${esc(cfg.videoPreset)}"`],
-    [/vaapi_device\s*=\s*"[^"]*"/, `vaapi_device      = "${esc(cfg.vaapiDevice)}"`],
-    [/vaapi_qp\s*=\s*\d+/, `vaapi_qp          = ${cfg.vaapiQp}`],
-    [/audio_encoder\s*=\s*"[^"]*"/, `audio_encoder     = "${esc(cfg.audioEncoder)}"`],
-    [/audio_bitrate\s*=\s*"[^"]*"/, `audio_bitrate     = "${esc(cfg.audioBitrate)}"`],
-    [/ui_scale\s*=\s*[\d.]+/, `ui_scale           = ${cfg.uiScale}`],
-  ];
+export function applyConfigToLua(rawLua: string, config: TrimmerConfig): string {
+  let out = rawLua;
+  const setStr = (key: string, val: string) => {
+    const re = new RegExp(`(^\\s*${key}\\s*=\\s*)"[^"]*"`, 'm');
+    out = out.replace(re, `$1${luaQuote(val)}`);
+  };
+  const setNum = (key: string, val: number) => {
+    const re = new RegExp(`(^\\s*${key}\\s*=\\s*)[0-9.]+`, 'm');
+    out = out.replace(re, `$1${val}`);
+  };
+  const setBool = (key: string, val: boolean) => {
+    const re = new RegExp(`(^\\s*${key}\\s*=\\s*)(?:true|false)`, 'm');
+    out = out.replace(re, `$1${val ? 'true' : 'false'}`);
+  };
 
-  return replacements.reduce((acc, [pattern, rep]) => acc.replace(pattern, rep), baseLua);
+  setStr('toggle_key', config.toggleKey);
+  setStr('split_key', config.splitKey);
+  setStr('set_start_key', config.setStartKey);
+  setStr('set_end_key', config.setEndKey);
+  setStr('delete_key', config.deleteKey);
+  setStr('join_key', config.joinKey);
+  setStr('move_left_key', config.moveLeftKey);
+  setStr('move_right_key', config.moveRightKey);
+  setStr('preview_export_key', config.previewExportKey);
+  setStr('speed_key', config.speedKey);
+  setStr('help_key', config.helpKey);
+  setStr('theme_key', config.themeKey);
+  setStr('avoid_overlap_key', config.avoidOverlapKey);
+
+  setNum('min_speed', config.minSpeed);
+  setNum('max_speed', config.maxSpeed);
+  setBool('snap_to_keyframes', config.snapToKeyframes);
+  setNum('snap_threshold_sec', config.snapThresholdSec);
+  setBool('skip_excluded_in_preview', config.skipExcludedInPreview);
+  setBool('avoid_video_overlap', config.avoidVideoOverlap);
+  setBool('auto_resolve_portable_bins', config.autoResolvePortableBins);
+  setBool('preview_after_export', config.previewAfterExport);
+  setBool('disable_dblclick_fullscreen', config.disableDblclickFullscreen);
+
+  setStr('output_dir', config.outputDir);
+  setStr('output_suffix', config.outputSuffix);
+  setStr('output_format', config.outputFormat);
+  setStr('fallback_format', config.fallbackFormat);
+  setStr('export_mode', config.exportMode);
+  setStr('video_encoder', config.videoEncoder);
+  setNum('video_crf', config.videoCrf);
+  setStr('video_preset', config.videoPreset);
+  setStr('vaapi_device', config.vaapiDevice);
+  setNum('vaapi_qp', config.vaapiQp);
+  setStr('audio_encoder', config.audioEncoder);
+  setStr('audio_bitrate', config.audioBitrate);
+
+  setStr('theme', config.theme);
+  setNum('ui_scale', config.uiScale);
+  setStr('font_name', config.fontName);
+  setBool('debug_layout', config.debugLayout);
+  return out;
+}
+
+export function generateConfFile(config: TrimmerConfig): string {
+  const yn = (b: boolean) => (b ? 'yes' : 'no');
+  return [
+    '# mpv Trimmer Script Options',
+    '# Place at: <mpv-portable>/portable_config/script-opts/trimmer.conf',
+    '# (or Linux/macOS: ~/.config/mpv/script-opts/trimmer.conf)',
+    '',
+    '# Keybindings',
+    `toggle_key=${config.toggleKey}`,
+    `split_key=${config.splitKey}`,
+    `set_start_key=${config.setStartKey}`,
+    `set_end_key=${config.setEndKey}`,
+    `delete_key=${config.deleteKey}`,
+    `join_key=${config.joinKey}`,
+    `move_left_key=${config.moveLeftKey}`,
+    `move_right_key=${config.moveRightKey}`,
+    `preview_export_key=${config.previewExportKey}`,
+    `speed_key=${config.speedKey}`,
+    `help_key=${config.helpKey}`,
+    `theme_key=${config.themeKey}`,
+    `avoid_overlap_key=${config.avoidOverlapKey}`,
+    '',
+    '# Speed & Timeline Behavior',
+    `min_speed=${config.minSpeed}`,
+    `max_speed=${config.maxSpeed}`,
+    `snap_to_keyframes=${yn(config.snapToKeyframes)}`,
+    `snap_threshold_sec=${config.snapThresholdSec}`,
+    `skip_excluded_in_preview=${yn(config.skipExcludedInPreview)}`,
+    `avoid_video_overlap=${yn(config.avoidVideoOverlap)}`,
+    `auto_resolve_portable_bins=${yn(config.autoResolvePortableBins)}`,
+    `preview_after_export=${yn(config.previewAfterExport)}`,
+    `disable_dblclick_fullscreen=${yn(config.disableDblclickFullscreen)}`,
+    '',
+    '# Output & FFmpeg Encoders',
+    `output_dir=${config.outputDir}`,
+    `output_suffix=${config.outputSuffix}`,
+    `output_format=${config.outputFormat}`,
+    `fallback_format=${config.fallbackFormat}`,
+    `export_mode=${config.exportMode}`,
+    `video_encoder=${config.videoEncoder}`,
+    `video_crf=${config.videoCrf}`,
+    `video_preset=${config.videoPreset}`,
+    `vaapi_device=${config.vaapiDevice}`,
+    `vaapi_qp=${config.vaapiQp}`,
+    `audio_encoder=${config.audioEncoder}`,
+    `audio_bitrate=${config.audioBitrate}`,
+    '',
+    '# Visual Theme & Layout',
+    `theme=${config.theme}`,
+    `ui_scale=${config.uiScale}`,
+    `font_name=${config.fontName}`,
+    `debug_layout=${yn(config.debugLayout)}`,
+  ].join('\n');
 }

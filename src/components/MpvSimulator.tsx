@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Copy, Film, Plus, RotateCcw, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Copy, Plus, RotateCcw, Upload, X } from 'lucide-react';
 import {
   AudioTrack,
   buildExportPlan,
@@ -10,7 +10,9 @@ import {
   formatTimeShort,
   getTimelineSlots,
   Section,
+  THEME_ORDER,
   THEME_PRESETS,
+  ThemeId,
   ThemePalette,
   TrimmerConfig,
   VideoSource,
@@ -18,6 +20,7 @@ import {
 
 interface MpvSimulatorProps {
   config: TrimmerConfig;
+  onSelectTheme: (theme: ThemeId) => void;
   onCycleTheme: () => void;
 }
 
@@ -130,8 +133,19 @@ interface FlexButtonItem {
   weight?: number;
   active?: boolean;
   disabled?: boolean;
-  variant?: 'default' | 'primary' | 'danger' | 'success';
+  variant?: 'default' | 'primary' | 'danger' | 'dangerSoft' | 'success';
   onClick: () => void;
+}
+
+const OSD_MONO_FONT = "'DejaVu Sans Mono', 'Consolas', 'Menlo', monospace";
+
+function truncateEllipsisPx(str: string, maxPx: number, fontSize: number): string {
+  const charW = Math.max(4, fontSize * 0.58);
+  const maxChars = Math.max(2, Math.floor(maxPx / charW));
+  const chars = Array.from(str);
+  if (chars.length <= maxChars) return str;
+  const keep = Math.max(1, maxChars - 1);
+  return chars.slice(0, keep).join('') + '…';
 }
 
 interface ResponsiveLayout {
@@ -143,98 +157,173 @@ interface ResponsiveLayout {
   panelY: number;
   panelW: number;
   panelH: number;
+  dockH: number;
   trackX: number;
   trackW: number;
   rowInfoY: number;
   infoH: number;
+  rightColW: number;
   rulerY: number;
   rulerH: number;
+  ticks: number;
   timelineY: number;
   timelineH: number;
+  actionsY: number;
+  hActions: number;
   ctrlY: number;
   btnH: number;
+  btnW: number;
   rowGap: number;
   btnGap: number;
   btnRows: number;
+  cols: number;
+  fontSz: number;
+  hasStatus: boolean;
+  statusY: number;
   handleHitW: number;
 }
+
+const SIM_TIER_SPECS = {
+  full: {
+    hHeader: 40,
+    hRuler: 22,
+    hTl: 56,
+    btnH: 26,
+    gap: 6,
+    gapTlActions: 6,
+    cols: 7,
+    fontSz: 17,
+    padTop: 2,
+    padBottom: 12,
+    marginX: 30,
+    marginY: 16,
+    ticks: 12,
+  },
+  compact: {
+    hHeader: 34,
+    hRuler: 18,
+    hTl: 44,
+    btnH: 22,
+    gap: 5,
+    gapTlActions: 4,
+    cols: 6,
+    fontSz: 15,
+    padTop: 2,
+    padBottom: 7,
+    marginX: 16,
+    marginY: 12,
+    ticks: 8,
+  },
+  mini: {
+    hHeader: 28,
+    hRuler: 14,
+    hTl: 36,
+    btnH: 18,
+    gap: 4,
+    gapTlActions: 2,
+    cols: 4,
+    fontSz: 13,
+    padTop: 2,
+    padBottom: 6,
+    marginX: 8,
+    marginY: 8,
+    ticks: 6,
+  },
+} as const;
 
 function computeResponsiveLayout(
   ow: number,
   oh: number,
-  userScaleRaw: number
+  userScaleRaw: number,
+  hasStatus = false
 ): ResponsiveLayout {
   const userScale = clamp(userScaleRaw || 1.0, 0.5, 2.5);
-  const refScale = Math.min(ow / 1280, oh / 720) * userScale;
-  let scale = Math.max(refScale, 0.9 * userScale);
-  const fitLimit = Math.min(ow / 330, oh / 215);
+  const refScale = Math.min(ow / 1280, oh / 720);
+  let scale = Math.max(1.0, refScale) * userScale;
+  const fitLimit = Math.min(ow / 320, oh / 180);
   scale = Math.min(scale, Math.max(0.35, fitLimit));
 
   const cw = Math.max(240, Math.round(ow / scale));
-  const ch = Math.max(190, Math.round(oh / scale));
+  const ch = Math.max(160, Math.round(oh / scale));
 
-  const marginX = cw < 560 ? 8 : cw < 960 ? 12 : 24;
-  const marginY = ch < 320 ? 6 : ch < 500 ? 10 : 16;
-  let panelW = Math.min(cw - marginX * 2, 1220);
+  let tier: 'full' | 'compact' | 'mini' =
+    cw < 760 ? 'mini' : cw < 1120 ? 'compact' : 'full';
+
+  const calcH = (t: 'full' | 'compact' | 'mini') => {
+    const s = SIM_TIER_SPECS[t];
+    const hActions = 2 * s.btnH + 3 * s.gap;
+    return {
+      s,
+      hActions,
+      panelH: s.hHeader + s.hRuler + s.hTl + s.gapTlActions + hActions + s.padTop + s.padBottom,
+    };
+  };
+
+  let cur = calcH(tier);
+  if (tier === 'full' && ch - cur.panelH - 24 < 0) {
+    tier = 'compact';
+    cur = calcH(tier);
+  }
+  if (tier === 'compact' && ch - cur.panelH - 24 < 0) {
+    tier = 'mini';
+    cur = calcH(tier);
+  }
+
+  const { s, hActions, panelH } = cur;
+  let panelW = Math.min(cw - s.marginX * 2, 1220);
   if (panelW < 240) panelW = Math.max(200, cw - 8);
   const panelX = Math.floor((cw - panelW) / 2);
 
-  const tier: 'full' | 'compact' | 'mini' =
-    panelW < 580 ? 'mini' : panelW < 960 ? 'compact' : 'full';
+  const statusRowH = hasStatus ? s.btnH + s.gap : 0;
+  const dockH = panelH + statusRowH;
+  const panelY = Math.max(s.marginY, ch - dockH - s.marginY);
 
-  const padX = tier === 'mini' ? 8 : tier === 'compact' ? 12 : 18;
-  const tightH = ch < 330;
-  const padY = tightH ? 7 : tier === 'mini' ? 9 : 12;
+  const gap = s.gap;
+  const cols = s.cols;
+  const trackX = panelX + gap;
+  const trackW = Math.max(120, panelW - gap * 2);
+  const btnW = Math.max(24, Math.floor((panelW - (cols + 1) * gap) / cols));
 
-  const infoH = tightH ? 17 : tier === 'mini' ? 19 : 22;
-  const rulerH = tightH ? 13 : tier === 'full' ? 18 : 15;
-  const timelineH = tightH ? 32 : tier === 'full' ? 48 : tier === 'compact' ? 40 : 36;
-  const btnH = tightH ? 26 : tier === 'full' ? 36 : tier === 'compact' ? 32 : 30;
-  const rowGap = tightH ? 4 : tier === 'full' ? 8 : 6;
-  const btnGap = tier === 'mini' ? 4 : tier === 'compact' ? 5 : 6;
-  const btnRows = tier === 'mini' ? 3 : 2;
-
-  const panelH =
-    padY * 2 +
-    infoH +
-    4 +
-    rulerH +
-    2 +
-    timelineH +
-    rowGap +
-    btnRows * btnH +
-    (btnRows - 1) * rowGap;
-  const panelY = Math.max(marginY, ch - panelH - marginY);
-
-  const trackX = panelX + padX;
-  const trackW = Math.max(120, panelW - padX * 2);
-  const rowInfoY = panelY + padY;
-  const rulerY = rowInfoY + infoH + 4;
-  const timelineY = rulerY + rulerH + 2;
-  const ctrlY = timelineY + timelineH + rowGap;
+  const rowInfoY = panelY + s.padTop;
+  const rulerY = rowInfoY + s.hHeader;
+  const timelineY = rulerY + s.hRuler;
+  const actionsY = timelineY + s.hTl + s.gapTlActions;
+  const ctrlY = actionsY + gap;
+  const statusY = actionsY + hActions;
+  const rightColW = tier === 'full' ? 336 : Math.min(320, Math.floor(trackW * 0.44));
 
   return {
     canvasW: cw,
     canvasH: ch,
     tier,
-    tightH,
+    tightH: tier === 'mini',
     panelX,
     panelY,
     panelW,
     panelH,
+    dockH,
     trackX,
     trackW,
     rowInfoY,
-    infoH,
+    infoH: s.hHeader,
+    rightColW,
     rulerY,
-    rulerH,
+    rulerH: s.hRuler,
+    ticks: tier === 'mini' && cw < 420 ? 4 : s.ticks,
     timelineY,
-    timelineH,
+    timelineH: s.hTl,
+    actionsY,
+    hActions,
     ctrlY,
-    btnH,
-    rowGap,
-    btnGap,
-    btnRows,
+    btnH: s.btnH,
+    btnW,
+    rowGap: gap,
+    btnGap: gap,
+    btnRows: 2,
+    cols,
+    fontSz: s.fontSz,
+    hasStatus,
+    statusY,
     handleHitW: tier === 'mini' ? 8 : 9,
   };
 }
@@ -261,7 +350,11 @@ function layoutFlexRow(
   });
 }
 
-export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
+export function MpvSimulator({
+  config,
+  onSelectTheme,
+  onCycleTheme,
+}: MpvSimulatorProps) {
   const palette = THEME_PRESETS[config.theme] ?? THEME_PRESETS.amber;
   const [winPresetId, setWinPresetId] = useState<string>('hd');
   const winPreset =
@@ -296,9 +389,14 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
 
   const [snapKeyframes, setSnapKeyframes] = useState(config.snapToKeyframes);
   const [skipExcluded, setSkipExcluded] = useState(config.skipExcludedInPreview);
+  const [avoidOverlap, setAvoidOverlap] = useState(config.avoidVideoOverlap);
   const [loopActive, setLoopActive] = useState(false);
   const [muteAudio, setMuteAudio] = useState(false);
   const [selectedAid, setSelectedAid] = useState<number>(1);
+
+  useEffect(() => {
+    setAvoidOverlap(config.avoidVideoOverlap);
+  }, [config.avoidVideoOverlap]);
 
   const [hoverOsd, setHoverOsd] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState<DragState>(null);
@@ -315,6 +413,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   const [liveMpvSpeed, setLiveMpvSpeed] = useState(1.0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpTab, setHelpTab] = useState<1 | 2>(1);
+  const [actionPage, setActionPage] = useState<number>(1);
   const [speedEditing, setSpeedEditing] = useState(false);
   const [speedDraft, setSpeedDraft] = useState('1.0');
 
@@ -337,8 +436,8 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
   const multiClips = sources.length > 1;
 
   const L = useMemo(
-    () => computeResponsiveLayout(winPreset.w, winPreset.h, config.uiScale),
-    [winPreset.w, winPreset.h, config.uiScale]
+    () => computeResponsiveLayout(winPreset.w, winPreset.h, config.uiScale, !!exportBadge),
+    [winPreset.w, winPreset.h, config.uiScale, exportBadge]
   );
 
   const safeActiveIdx = clamp(activeIdx, 0, Math.max(0, sections.length - 1));
@@ -918,7 +1017,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         snapKeyframes,
         config.snapThresholdSec
       );
-      const t = snap.time;
+      let t = snap.time;
       let nextActiveIdx = safeActiveIdx;
 
       const cur = sectionsRef.current;
@@ -926,14 +1025,38 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       const sec = next[safeActiveIdx];
       if (!sec) return;
 
+      if (snap.snapped) {
+        if (edge === 'start' && timePos > sec.startTime + MIN_SEC_DUR && t <= sec.startTime + MIN_SEC_DUR) {
+          t = timePos;
+        } else if (edge === 'end' && timePos < sec.endTime - MIN_SEC_DUR && t >= sec.endTime - MIN_SEC_DUR) {
+          t = timePos;
+        }
+      }
+
       if (edge === 'start') {
         const prevSec = next[safeActiveIdx - 1];
+        const nextSec = next[safeActiveIdx + 1];
         const samePrev =
           prevSec &&
           (prevSec.srcIdx ?? 1) === srcIdx &&
           Math.abs(prevSec.endTime - sec.startTime) < 0.02;
+        const sameNext =
+          nextSec &&
+          (nextSec.srcIdx ?? 1) === srcIdx &&
+          Math.abs(nextSec.startTime - sec.endTime) < 0.02;
 
-        if (samePrev && prevSec.excluded) {
+        if (sec.excluded && sameNext && !nextSec.excluded) {
+          const val = clamp(t, sec.startTime, nextSec.endTime - MIN_SEC_DUR);
+          if (val <= sec.startTime + MIN_SEC_DUR) {
+            nextSec.startTime = sec.startTime;
+            next.splice(safeActiveIdx, 1);
+            nextActiveIdx = safeActiveIdx;
+          } else {
+            sec.endTime = val;
+            nextSec.startTime = val;
+            nextActiveIdx = safeActiveIdx + 1;
+          }
+        } else if (samePrev && prevSec.excluded) {
           const val = clamp(t, prevSec.startTime, sec.endTime - MIN_SEC_DUR);
           if (val <= prevSec.startTime + MIN_SEC_DUR) {
             sec.startTime = prevSec.startTime;
@@ -966,13 +1089,29 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
           sec.startTime = clamp(t, 0, sec.endTime - MIN_SEC_DUR);
         }
       } else {
+        const prevSec = next[safeActiveIdx - 1];
         const nextSec = next[safeActiveIdx + 1];
+        const samePrev =
+          prevSec &&
+          (prevSec.srcIdx ?? 1) === srcIdx &&
+          Math.abs(prevSec.endTime - sec.startTime) < 0.02;
         const sameNext =
           nextSec &&
           (nextSec.srcIdx ?? 1) === srcIdx &&
           Math.abs(nextSec.startTime - sec.endTime) < 0.02;
 
-        if (sameNext && nextSec.excluded) {
+        if (sec.excluded && samePrev && !prevSec.excluded) {
+          const val = clamp(t, prevSec.startTime + MIN_SEC_DUR, sec.endTime);
+          if (val >= sec.endTime - MIN_SEC_DUR) {
+            prevSec.endTime = sec.endTime;
+            next.splice(safeActiveIdx, 1);
+            nextActiveIdx = Math.max(0, safeActiveIdx - 1);
+          } else {
+            prevSec.endTime = val;
+            sec.startTime = val;
+            nextActiveIdx = safeActiveIdx - 1;
+          }
+        } else if (sameNext && nextSec.excluded) {
           const val = clamp(t, sec.startTime + MIN_SEC_DUR, nextSec.endTime);
           if (val >= nextSec.endTime - MIN_SEC_DUR) {
             sec.endTime = nextSec.endTime;
@@ -1230,6 +1369,24 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       } else if (e.key.toLowerCase() === config.previewExportKey.toLowerCase()) {
         e.preventDefault();
         previewLastExport();
+      } else {
+        const b = config.avoidOverlapKey.trim().toLowerCase();
+        if (b) {
+          const parts = b.split('+').map((s) => s.trim()).filter(Boolean);
+          const mainK = parts[parts.length - 1];
+          const needCtrl = parts.includes('ctrl');
+          const needAlt = parts.includes('alt');
+          const needShift = parts.includes('shift');
+          if (
+            e.key.toLowerCase() === mainK &&
+            e.ctrlKey === needCtrl &&
+            e.altKey === needAlt &&
+            (!needShift || e.shiftKey)
+          ) {
+            e.preventDefault();
+            setAvoidOverlap((v) => !v);
+          }
+        }
       }
     };
 
@@ -1246,6 +1403,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     config.setStartKey,
     config.setEndKey,
     config.previewExportKey,
+    config.avoidOverlapKey,
     onCycleTheme,
     hasAnyLocalVideo,
     addDemoClip,
@@ -1341,15 +1499,26 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         const prevSec = next[drag.secIdx - 1];
         const isLinked = drag.linkedIdx !== null && prevSec;
         const base = drag.origStart + (targetTl - drag.slotStart);
-        const { time: snapped } = findNearestKeyframe(
+        const snapRes = findNearestKeyframe(
           base,
           srcObj.keyframes,
           snapKeyframes,
           config.snapThresholdSec
         );
-        const lo = isLinked ? prevSec.startTime + MIN_SEC_DUR : 0;
+        const effectiveT =
+          snapRes.snapped &&
+          drag.linkedIdx === null &&
+          base > drag.origStart + MIN_SEC_DUR &&
+          snapRes.time <= drag.origStart + MIN_SEC_DUR
+            ? base
+            : snapRes.time;
+        const lo = isLinked
+          ? prevSec.excluded
+            ? prevSec.startTime
+            : prevSec.startTime + MIN_SEC_DUR
+          : 0;
         const hi = sec.endTime - MIN_SEC_DUR;
-        const val = clamp(snapped, lo, hi);
+        const val = clamp(effectiveT, lo, hi);
         if (drag.linkedIdx === null && !sec.excluded && val > drag.origStart + MIN_SEC_DUR) {
           const cutSec: Section = {
             id: nextIdRef.current++,
@@ -1385,15 +1554,26 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         const nextSec = next[drag.secIdx + 1];
         const isLinked = drag.linkedIdx !== null && nextSec;
         const base = drag.origEnd + (targetTl - drag.slotEnd);
-        const { time: snapped } = findNearestKeyframe(
+        const snapRes = findNearestKeyframe(
           base,
           srcObj.keyframes,
           snapKeyframes,
           config.snapThresholdSec
         );
+        const effectiveT =
+          snapRes.snapped &&
+          drag.linkedIdx === null &&
+          base < drag.origEnd - MIN_SEC_DUR &&
+          snapRes.time >= drag.origEnd - MIN_SEC_DUR
+            ? base
+            : snapRes.time;
         const lo = sec.startTime + MIN_SEC_DUR;
-        const hi = isLinked ? nextSec.endTime - MIN_SEC_DUR : srcObj.duration;
-        const val = clamp(snapped, lo, hi);
+        const hi = isLinked
+          ? nextSec.excluded
+            ? nextSec.endTime
+            : nextSec.endTime - MIN_SEC_DUR
+          : srcObj.duration;
+        const val = clamp(effectiveT, lo, hi);
         if (drag.linkedIdx === null && !sec.excluded && val < drag.origEnd - MIN_SEC_DUR) {
           const cutSec: Section = {
             id: nextIdRef.current++,
@@ -1458,6 +1638,19 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         }
       } else if (activeDrag.kind === 'reorder') {
         moveSection(activeDrag.secIdx, activeDrag.dropIdx);
+      } else if (
+        (activeDrag.kind === 'start' || activeDrag.kind === 'end') &&
+        activeDrag.linkedIdx !== null
+      ) {
+        const stubIdx = activeDrag.linkedIdx;
+        const cur = sectionsRef.current;
+        const stub = cur[stubIdx];
+        if (stub && stub.excluded && stub.endTime - stub.startTime < MIN_SEC_DUR) {
+          const cleaned = cur.filter((_, idx) => idx !== stubIdx);
+          sectionsRef.current = cleaned;
+          setSections(cleaned);
+          setActiveIdx((prevIdx) => (prevIdx > stubIdx ? Math.max(0, prevIdx - 1) : prevIdx));
+        }
       }
       updateDragging(null);
     };
@@ -1736,118 +1929,123 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
       ? 'Copy'
       : 'Filter';
 
-  const makeExportBtn = (labelReady: string, weight: number): FlexButtonItem =>
+  const makeExportBtn = (labelReady: string): FlexButtonItem =>
     exportBadge?.status === 'running'
       ? {
           id: 'cancel_export',
-          label: L.tier === 'mini' ? 'Cancel' : 'Cancel Export...',
-          weight,
-          variant: 'danger',
+          label: L.tier === 'mini' ? 'Cancel' : 'Cancel Export',
+          variant: 'primary',
           onClick: cancelExport,
         }
       : {
           id: 'export',
           label: exportPlan.keptCount === 0 ? 'No Cuts' : labelReady,
-          weight,
           variant: 'primary',
           disabled: exportPlan.keptCount === 0,
           onClick: runSimulatedExport,
         };
 
   const buttonRows = useMemo(() => {
-    const full = L.tier === 'full';
     const isExcluded = activeSection?.excluded ?? false;
     const curSpd = activeSection?.speed ?? 1.0;
+    const spdStr = formatSpeed(curSpd);
+    const exportModeName =
+      exportPlan.keptCount === 0
+        ? 'None'
+        : exportPlan.mode === 'Lossless Copy'
+        ? 'Copy'
+        : 'Filtergraph';
+    const exportBtn = makeExportBtn(`Export · ${exportModeName}`);
 
-    if (L.tier === 'full' || L.tier === 'compact') {
-      const row1: FlexButtonItem[] = [
-        { id: 'play', label: paused ? 'Play' : 'Pause', weight: full ? 1.15 : 1.1, onClick: () => setPaused((p) => !p) },
-        { id: 'step_back', label: '-1f', weight: 0.65, onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
-        { id: 'step_fwd', label: '+1f', weight: 0.65, onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
-        { id: 'prev_sec', label: full ? '< Sec' : '<', weight: full ? 0.85 : 0.65, disabled: safeActiveIdx <= 0, onClick: () => { const i = clamp(safeActiveIdx - 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
-        { id: 'next_sec', label: full ? 'Sec >' : '>', weight: full ? 0.85 : 0.65, disabled: safeActiveIdx >= sections.length - 1, onClick: () => { const i = clamp(safeActiveIdx + 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
-        { id: 'move_left', label: full ? '< Mv' : '<Mv', weight: 0.78, disabled: sections.length <= 1 || safeActiveIdx <= 0, onClick: () => shiftActiveSection(-1) },
-        { id: 'move_right', label: full ? 'Mv >' : 'Mv>', weight: 0.78, disabled: sections.length <= 1 || safeActiveIdx >= sections.length - 1, onClick: () => shiftActiveSection(1) },
-        { id: 'split', label: full ? `Split (${config.splitKey})` : 'Split', weight: full ? 1.2 : 1.05, onClick: splitAtPlayhead },
-        { id: 'set_in', label: full ? `In ${config.setStartKey}` : config.setStartKey, weight: full ? 0.8 : 0.6, onClick: () => setActiveBoundary('start') },
-        { id: 'set_out', label: full ? `Out ${config.setEndKey}` : config.setEndKey, weight: full ? 0.85 : 0.6, onClick: () => setActiveBoundary('end') },
-        { id: 'exclude', label: isExcluded ? (full ? 'Restore' : 'Keep') : (full ? 'Cut/Drop' : 'Cut'), weight: full ? 1.25 : 0.95, variant: isExcluded ? 'success' : 'danger', onClick: toggleExcludeActive },
-        { id: 'join_vid', label: full ? `+ Vid (${config.joinKey})` : '+Vid', weight: full ? 1.25 : 0.95, active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
-        { id: 'loop', label: full ? (loopActive ? 'Loop: ON' : 'Loop: OFF') : 'Loop', weight: full ? 1.25 : 0.95, active: loopActive, onClick: () => setLoopActive((v) => !v) },
-        { id: 'snap', label: full ? (snapKeyframes ? 'Snap KF: ON' : 'Snap KF: OFF') : 'KF', weight: full ? 1.4 : 0.75, active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
-        { id: 'skip_cuts', label: full ? (skipExcluded ? 'Skip: ON' : 'Skip: OFF') : 'Skip', weight: full ? 1.3 : 0.85, active: skipExcluded, onClick: () => setSkipExcluded((v) => !v) },
-        { id: 'reset', label: full ? 'Reset' : 'Rst', weight: full ? 0.95 : 0.75, onClick: () => resetSections(primarySource.duration) },
-      ];
-
-      const spdStr = formatSpeed(curSpd);
-      const row2: FlexButtonItem[] = [
-        {
-          id: 'speed_input',
-          label: full ? `Speed: ${spdStr} (${config.speedKey})` : `Spd: ${spdStr}`,
-          weight: full ? 2.5 : 1.85,
-          active: speedEditing,
-          disabled: !activeSection,
-          onClick: openSpeedInput,
-        },
-        { id: 'audio_cycle', label: full ? `Audio: #${selectedAudioObj.id} (${selectedAudioObj.lang})` : `A:#${selectedAudioObj.id}`, weight: full ? 2.3 : 1.15, onClick: cycleAudioTrack },
-        { id: 'mute', label: full ? (muteAudio ? 'Mute: ON' : 'Mute: OFF') : 'Mute', weight: full ? 1.45 : 1.1, variant: muteAudio ? 'danger' : 'default', onClick: () => setMuteAudio((v) => !v) },
-        makeExportBtn(full ? `Export · ${exportModeShort}` : 'Export', full ? 2.45 : 1.85),
-        { id: 'preview_out', label: full ? `ffplay (${config.previewExportKey})` : 'ffplay', weight: full ? 1.25 : 1.1, disabled: !lastExportPath, onClick: previewLastExport },
-        { id: 'theme', label: full ? `Theme (${config.themeKey})` : 'Clr', weight: full ? 1.25 : 0.7, onClick: onCycleTheme },
-        { id: 'help', label: full ? `Help (${config.helpKey})` : '?', weight: full ? 1.05 : 0.65, active: helpOpen, onClick: () => setHelpOpen((v) => !v) },
-        { id: 'close', label: full ? `Close (${config.toggleKey})` : 'Close', weight: full ? 1.35 : 1.0, onClick: () => { setHelpOpen(false); setEditorActive(false); } },
-      ];
-
-      return [
-        { y: L.ctrlY, items: layoutFlexRow(row1, L.trackX, L.trackW, L.btnGap) },
-        { y: L.ctrlY + L.btnH + L.rowGap, items: layoutFlexRow(row2, L.trackX, L.trackW, L.btnGap) },
-      ];
-    }
-
-    const rowA: FlexButtonItem[] = [
-      { id: 'play', label: paused ? 'Play' : 'Pause', weight: 1.3, onClick: () => setPaused((p) => !p) },
-      { id: 'step_back', label: '-1f', weight: 0.8, onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
-      { id: 'step_fwd', label: '+1f', weight: 0.8, onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
-      { id: 'move_left', label: '<Mv', weight: 0.85, disabled: sections.length <= 1 || safeActiveIdx <= 0, onClick: () => shiftActiveSection(-1) },
-      { id: 'move_right', label: 'Mv>', weight: 0.85, disabled: sections.length <= 1 || safeActiveIdx >= sections.length - 1, onClick: () => shiftActiveSection(1) },
-      { id: 'split', label: 'Split', weight: 1.15, onClick: splitAtPlayhead },
-      { id: 'set_in', label: config.setStartKey, weight: 0.65, onClick: () => setActiveBoundary('start') },
-      { id: 'set_out', label: config.setEndKey, weight: 0.65, onClick: () => setActiveBoundary('end') },
-    ];
-
-    const rowB: FlexButtonItem[] = [
-      { id: 'exclude', label: isExcluded ? 'Keep' : 'Cut', weight: 1.0, variant: isExcluded ? 'success' : 'danger', onClick: toggleExcludeActive },
-      { id: 'join_vid', label: '+Vid', weight: 1.0, active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
-      { id: 'loop', label: 'Loop', weight: 0.9, active: loopActive, onClick: () => setLoopActive((v) => !v) },
-      { id: 'snap', label: 'KF', weight: 0.75, active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
+    const allActions: FlexButtonItem[] = [
+      { id: 'play', label: paused ? 'Play' : 'Pause', onClick: () => setPaused((p) => !p) },
+      { id: 'step_back', label: '-1f', onClick: () => { setPaused(true); seekTo(timePos - FRAME_STEP); } },
+      { id: 'step_fwd', label: '+1f', onClick: () => { setPaused(true); seekTo(timePos + FRAME_STEP); } },
+      { id: 'split', label: `Split (${config.splitKey})`, onClick: splitAtPlayhead },
+      { id: 'set_in', label: `In ${config.setStartKey}`, onClick: () => setActiveBoundary('start') },
+      { id: 'set_out', label: `Out ${config.setEndKey}`, onClick: () => setActiveBoundary('end') },
+      { id: 'exclude', label: isExcluded ? 'Restore' : 'Cut/Drop', active: isExcluded, onClick: toggleExcludeActive },
       {
         id: 'speed_input',
-        label: `Spd:${formatSpeed(curSpd)}`,
-        weight: 1.65,
+        label: `Speed: ${spdStr} (${config.speedKey})`,
         active: speedEditing,
         disabled: !activeSection,
         onClick: openSpeedInput,
       },
+      { id: 'join_vid', label: `+Vid (${config.joinKey})`, active: multiClips, onClick: () => (hasAnyLocalVideo ? combineInputRef.current?.click() : addDemoClip()) },
+      { id: 'loop', label: 'Loop', active: loopActive, onClick: () => setLoopActive((v) => !v) },
+      { id: 'snap', label: 'KF Snap', active: snapKeyframes, onClick: () => setSnapKeyframes((v) => !v) },
+      { id: 'mute', label: 'Mute', active: muteAudio, onClick: () => setMuteAudio((v) => !v) },
+      exportBtn,
+      { id: 'prev_sec', label: '< Sec', disabled: safeActiveIdx <= 0, onClick: () => { const i = clamp(safeActiveIdx - 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
+      { id: 'next_sec', label: 'Sec >', disabled: safeActiveIdx >= sections.length - 1, onClick: () => { const i = clamp(safeActiveIdx + 1, 0, sections.length - 1); const s = sections[i]; setActiveIdx(i); if (s) seekTo(s.startTime, s.srcIdx ?? 1); } },
+      { id: 'move_left', label: '< Mv', disabled: sections.length <= 1 || safeActiveIdx <= 0, onClick: () => shiftActiveSection(-1) },
+      { id: 'move_right', label: 'Mv >', disabled: sections.length <= 1 || safeActiveIdx >= sections.length - 1, onClick: () => shiftActiveSection(1) },
+      { id: 'skip_cuts', label: 'Skip Cuts', active: skipExcluded, onClick: () => setSkipExcluded((v) => !v) },
+      { id: 'reset', label: 'Reset', onClick: () => resetSections(primarySource.duration) },
+      { id: 'audio_cycle', label: `Audio: #${selectedAudioObj.id} (${selectedAudioObj.lang})`, onClick: cycleAudioTrack },
+      { id: 'preview_out', label: `ffplay (${config.previewExportKey})`, disabled: !lastExportPath, onClick: previewLastExport },
+      { id: 'theme', label: `Theme (${config.themeKey})`, onClick: onCycleTheme },
+      { id: 'help', label: `Help (${config.helpKey})`, active: helpOpen, onClick: () => setHelpOpen((v) => !v) },
+      { id: 'close', label: `Close (${config.toggleKey})`, onClick: () => { setHelpOpen(false); setEditorActive(false); } },
+      {
+        id: 'avoid_overlap',
+        label: `No Overlap (${config.avoidOverlapKey})`,
+        active: avoidOverlap,
+        onClick: () => setAvoidOverlap((v) => !v),
+      },
     ];
 
-    const rowC: FlexButtonItem[] = [
-      { id: 'audio_cycle', label: `A:#${selectedAudioObj.id}`, weight: 1.0, onClick: cycleAudioTrack },
-      { id: 'mute', label: 'Mute', weight: 0.95, variant: muteAudio ? 'danger' : 'default', onClick: () => setMuteAudio((v) => !v) },
-      { id: 'reset', label: 'Rst', weight: 0.75, onClick: () => resetSections(primarySource.duration) },
-      makeExportBtn(`Export (${exportModeShort})`, 2.15),
-      { id: 'preview_out', label: 'ffplay', weight: 1.0, disabled: !lastExportPath, onClick: previewLastExport },
-      { id: 'theme', label: 'Clr', weight: 0.7, onClick: onCycleTheme },
-      { id: 'help', label: '?', weight: 0.6, active: helpOpen, onClick: () => setHelpOpen((v) => !v) },
-      { id: 'close', label: 'Close', weight: 0.95, onClick: () => { setHelpOpen(false); setEditorActive(false); } },
-    ];
+    const slotsPerPage = L.cols * 2;
+    const p1Limit = slotsPerPage - 1;
+    const page1Items = allActions.slice(0, p1Limit);
+    if (!page1Items.some((b) => b.id === 'export' || b.id === 'cancel_export') && slotsPerPage >= 4) {
+      page1Items[page1Items.length - 1] = exportBtn;
+    }
+    const p1Ids = new Set(page1Items.map((b) => b.id));
+    const remaining = allActions.filter((b) => !p1Ids.has(b.id));
+    const perSub = Math.max(1, slotsPerPage - 1);
+    const totalPages = 1 + Math.ceil(remaining.length / perSub);
+    const curPage = clamp(actionPage, 1, totalPages);
+
+    let visible: FlexButtonItem[] = [];
+    if (curPage === 1) {
+      visible = [...page1Items];
+      if (totalPages > 1) {
+        visible.push({
+          id: 'more_actions',
+          label: `More 1/${totalPages}`,
+          onClick: () => setActionPage(2),
+        });
+      }
+    } else {
+      const pIdx = curPage - 2;
+      visible = remaining.slice(pIdx * perSub, pIdx * perSub + perSub);
+      visible.push({
+        id: 'more_actions',
+        label: curPage < totalPages ? `More ${curPage}/${totalPages}` : `Back ${curPage}/${totalPages}`,
+        onClick: () => setActionPage((curPage % totalPages) + 1),
+      });
+    }
+
+    const row1 = visible.slice(0, L.cols).map((it, col) => ({
+      ...it,
+      x: L.trackX + col * (L.btnW + L.btnGap),
+      w: L.btnW,
+    }));
+    const row2 = visible.slice(L.cols, slotsPerPage).map((it, col) => ({
+      ...it,
+      x: L.trackX + col * (L.btnW + L.btnGap),
+      w: L.btnW,
+    }));
 
     return [
-      { y: L.ctrlY, items: layoutFlexRow(rowA, L.trackX, L.trackW, L.btnGap) },
-      { y: L.ctrlY + L.btnH + L.rowGap, items: layoutFlexRow(rowB, L.trackX, L.trackW, L.btnGap) },
-      { y: L.ctrlY + (L.btnH + L.rowGap) * 2, items: layoutFlexRow(rowC, L.trackX, L.trackW, L.btnGap) },
+      { y: L.ctrlY, items: row1 },
+      { y: L.ctrlY + L.btnH + L.btnGap, items: row2 },
     ];
   }, [
     L,
+    actionPage,
     activeSection,
     paused,
     timePos,
@@ -1871,8 +2069,8 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     selectedAudioObj,
     cycleAudioTrack,
     muteAudio,
-    exportModeShort,
     exportPlan.keptCount,
+    exportPlan.mode,
     exportBadge?.status,
     cancelExport,
     runSimulatedExport,
@@ -1881,6 +2079,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     onCycleTheme,
     seekTo,
     helpOpen,
+    avoidOverlap,
   ]);
 
   const speedBtnRect = useMemo(() => {
@@ -1893,80 +2092,66 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
     return null;
   }, [buttonRows, L.btnH]);
 
-  const infoFs = L.tier === 'full' ? 14 : L.tier === 'compact' ? 12 : 11;
-  const btnFs = L.tier === 'full' ? 13 : L.tier === 'compact' ? 12 : 11;
-  const infoY = L.rowInfoY + Math.floor(L.infoH / 2) + 4;
+  const infoFs = Math.max(10, L.fontSz - 4);
+  const headerRightFs = Math.max(9, L.fontSz - 5);
+  const btnFs = Math.max(8, L.fontSz - 4);
+  const infoY = L.rowInfoY + Math.floor((L.infoH - 1) / 2);
+
+  const infoRightText = useMemo(() => {
+    const srcTag = multiClips ? `${sources.length}V · ` : '';
+    const modeLbl =
+      exportPlan.keptCount === 0
+        ? 'None'
+        : exportPlan.mode === 'Lossless Copy'
+        ? 'Copy'
+        : 'Filtergraph';
+    const raw = `${srcTag}${totalKeyframesCount} KF · ${exportPlan.keptCount}/${sections.length} Kept · Out ${formatTime(
+      exportPlan.estimatedDuration
+    )} · ${modeLbl}`;
+    return truncateEllipsisPx(raw, L.rightColW, headerRightFs);
+  }, [L.rightColW, headerRightFs, totalKeyframesCount, exportPlan, sections.length, multiClips, sources.length]);
 
   const infoLeftText = useMemo(() => {
     if (!activeSection) return 'No media loaded';
-    const orig = Math.max(0, activeSection.endTime - activeSection.startTime);
-    const adj = orig / activeSection.speed;
-    const clipTag = multiClips ? `Clip ${activeSection.srcIdx ?? 1} · ` : '';
-    const clipTagShort = multiClips ? `V${activeSection.srcIdx ?? 1}·` : '';
-    if (L.tier === 'full') {
-      return `${clipTag}Section ${safeActiveIdx + 1}/${sections.length} [${
-        activeSection.excluded ? 'DROPPED' : 'KEPT'
-      }]   Start ${formatTime(activeSection.startTime)}   End ${formatTime(
-        activeSection.endTime
-      )}   Orig ${formatTime(orig)}   Adj ${formatTime(adj)}   ${formatSpeed(activeSection.speed)}`;
-    }
-    if (L.tier === 'compact') {
-      return `${clipTagShort}#${safeActiveIdx + 1}/${sections.length} [${
-        activeSection.excluded ? 'CUT' : 'KEPT'
-      }] ${formatTime(activeSection.startTime)}-${formatTime(
-        activeSection.endTime
-      )} · ${formatSpeed(activeSection.speed)} (${formatTimeShort(adj)})`;
-    }
-    return L.trackW < 380
-      ? `${clipTagShort}#${safeActiveIdx + 1}/${sections.length} ${
-          activeSection.excluded ? 'CUT' : 'KEPT'
-        } ${formatTimeShort(activeSection.startTime)}-${formatTimeShort(
-          activeSection.endTime
-        )} ${formatSpeed(activeSection.speed)}`
-      : `${clipTagShort}#${safeActiveIdx + 1}/${sections.length} [${
-          activeSection.excluded ? 'CUT' : 'KEPT'
-        }] ${formatTimeShort(activeSection.startTime)}-${formatTimeShort(
-          activeSection.endTime
-        )} · ${formatSpeed(activeSection.speed)}`;
-  }, [activeSection, L.tier, L.trackW, safeActiveIdx, sections.length, multiClips]);
+    const statusLbl = activeSection.excluded ? 'CUT' : 'KEEP';
+    const clipTag = multiClips ? `V${activeSection.srcIdx ?? 1} · ` : '';
+    const origDur = Math.max(0, activeSection.endTime - activeSection.startTime);
+    const adjDur = origDur / activeSection.speed;
+    const raw =
+      L.tier === 'full'
+        ? `${clipTag}Section ${safeActiveIdx + 1}/${sections.length} · ${statusLbl} · ${formatTime(
+            activeSection.startTime
+          )}–${formatTime(activeSection.endTime)} · Orig ${formatTime(origDur)} · Adj ${formatTime(
+            adjDur
+          )} · ${formatSpeed(activeSection.speed)}`
+        : `${clipTag}Section ${safeActiveIdx + 1}/${sections.length} · ${statusLbl} · ${formatTime(
+            activeSection.startTime
+          )}–${formatTime(activeSection.endTime)} · ${formatSpeed(activeSection.speed)}`;
+    const leftMaxW = Math.max(60, L.trackW - L.rightColW - 16);
+    return truncateEllipsisPx(raw, leftMaxW, infoFs);
+  }, [activeSection, L.tier, L.trackW, L.rightColW, safeActiveIdx, sections.length, multiClips, infoFs]);
 
-  const infoRightText = useMemo(() => {
-    const srcTag = multiClips ? `${sources.length} Clips · ` : '';
-    if (L.tier === 'full') {
-      return `${srcTag}${totalKeyframesCount} KF  ·  ${exportPlan.keptCount}/${sections.length} Kept  ·  Out ${formatTime(
-        exportPlan.estimatedDuration
-      )}  ·  ${exportPlan.mode}`;
-    }
-    if (L.tier === 'compact') {
-      return `${srcTag}${exportPlan.keptCount}/${sections.length} Kept · Out ${formatTime(
-        exportPlan.estimatedDuration
-      )} · ${exportModeShort}`;
-    }
-    return L.trackW < 380
-      ? `Out ${formatTimeShort(exportPlan.estimatedDuration)}`
-      : `Out ${formatTimeShort(exportPlan.estimatedDuration)} · ${exportModeShort}`;
-  }, [L.tier, L.trackW, totalKeyframesCount, exportPlan, sections.length, exportModeShort, multiClips, sources.length]);
-
-  // Responsive badge geometry
+  // Responsive badge geometry (when editor dock is closed)
   const badgeMargin = L.canvasW < 560 ? 8 : 16;
-  const badgeW = Math.min(460, Math.max(220, L.canvasW - badgeMargin * 2));
-  const badgeH = L.canvasH < 320 ? 50 : 62;
+  const badgeW = Math.min(460, Math.max(200, L.canvasW - badgeMargin * 2));
+  const badgeH = L.btnH;
   const badgeX = L.canvasW - badgeW - badgeMargin;
-  const badgeY = badgeMargin;
+  const badgeY = L.canvasH - badgeH - badgeMargin;
 
   return (
     <div className="space-y-6">
-      {/* Workspace Utility Strip + Simulated mpv Window Size Switcher */}
-      <div className="space-y-2.5">
+      {/* Workspace Header & Controls */}
+      <div className="space-y-3 border-b border-[var(--studio-border)] pb-4">
+        {/* Row 1: Media Context & Primary Stage Controls */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3 text-sm text-[var(--studio-muted)]">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--studio-muted)]">
             {primarySource.url ? (
-              <span className="font-medium text-[var(--studio-text-strong)]">{filename}</span>
+              <span className="font-mono text-sm font-semibold text-[var(--studio-text-strong)]">
+                {filename}
+              </span>
             ) : (
-              <label className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1">
-                <span className="text-[11px] uppercase tracking-wider text-[var(--studio-muted)]">
-                  Format
-                </span>
+              <label className="inline-flex items-center gap-2">
+                <span className="text-xs font-medium text-[var(--studio-muted)]">Sample clip</span>
                 <select
                   aria-label="Sample input video format"
                   value={filename}
@@ -1976,7 +2161,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                       prev.map((s, idx) => (idx === 0 ? { ...s, filename: nextName } : s))
                     );
                   }}
-                  className="bg-transparent font-mono text-xs font-semibold text-[var(--studio-text-strong)] focus:outline-none cursor-pointer"
+                  className="rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1.5 font-mono text-xs font-medium text-[var(--studio-text-strong)] cursor-pointer"
                 >
                   {DEMO_FORMAT_SAMPLES.map((sample) => (
                     <option
@@ -1994,30 +2179,77 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
               </label>
             )}
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums text-xs">
-              OSD {winPreset.w}×{winPreset.h} ({L.tier} tier · {palette.label})
+            <span className="font-mono tabular-nums">
+              {winPreset.w}×{winPreset.h}
             </span>
+            <span aria-hidden="true">·</span>
+            <span className="capitalize">{L.tier} layout</span>
+            <span aria-hidden="true">·</span>
+            <span>{palette.label}</span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--studio-muted)]">
+              <span className="hidden sm:inline">Theme</span>
+              <select
+                aria-label="Studio and OSD theme"
+                value={config.theme}
+                onChange={(e) => onSelectTheme(e.target.value as ThemeId)}
+                className="rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--studio-text)] cursor-pointer"
+              >
+                {THEME_ORDER.map((id) => (
+                  <option
+                    key={id}
+                    value={id}
+                    style={{
+                      backgroundColor: palette.webSurface,
+                      color: palette.webText,
+                    }}
+                  >
+                    {THEME_PRESETS[id].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setEditorActive((v) => !v)}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                editorActive
+                  ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)]'
+                  : 'border border-[var(--studio-border)] bg-[var(--studio-surface)] text-[var(--studio-text)] hover:bg-[var(--studio-surface-2)]'
+              }`}
+            >
+              {editorActive ? `Hide OSD (${config.toggleKey})` : `Open OSD (${config.toggleKey})`}
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Viewport Presets & Media Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="group"
+            aria-label="Simulated mpv window dimensions"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] p-1"
+          >
+            {WINDOW_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setWinPresetId(preset.id)}
+                className={`rounded px-2.5 py-1 font-mono tabular-nums text-[11px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                  winPreset.id === preset.id
+                    ? 'bg-[var(--studio-surface-2)] font-semibold text-[var(--studio-text-strong)]'
+                    : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Interactive Window Size Tester */}
-            <div className="flex items-center gap-1 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] p-0.5">
-              {WINDOW_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => setWinPresetId(preset.id)}
-                  className={`rounded px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
-                    winPreset.id === preset.id
-                      ? 'bg-[var(--studio-accent)] font-semibold text-[var(--studio-accent-fg)]'
-                      : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-
             <input
               ref={fileInputRef}
               type="file"
@@ -2035,7 +2267,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:bg-[var(--studio-surface-2)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors duration-150 hover:bg-[var(--studio-surface-2)] whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
               Load Video
@@ -2043,20 +2275,20 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             <button
               type="button"
               onClick={() => combineInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-accent)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors duration-150 hover:border-[var(--studio-accent)] whitespace-nowrap shrink-0"
               title="Add a local second video file to combine onto the timeline"
             >
               <Plus className="h-3.5 w-3.5 text-[var(--studio-accent)]" />
-              + Video {sources.length + 1}
+              Add Clip {sources.length + 1}
             </button>
             <button
               type="button"
               onClick={addDemoClip}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:border-[var(--studio-accent)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors duration-150 hover:border-[var(--studio-muted)] whitespace-nowrap shrink-0"
               title="Append a sample clip right away to test multi-video combine and drag-reordering"
             >
               <Plus className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
-              Demo Clip {sources.length + 1}
+              Sample Clip {sources.length + 1}
             </button>
             {(hasAnyLocalVideo || multiClips) && (
               <button
@@ -2089,48 +2321,34 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                   setActiveSrcIdx(1);
                   setTimePos(14.5);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:text-[var(--studio-text)] whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs font-medium text-[var(--studio-muted)] transition-colors duration-150 hover:text-[var(--studio-text)] whitespace-nowrap shrink-0"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Reset Demo
+                Reset
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setEditorActive((v) => !v)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                editorActive
-                  ? 'bg-[var(--studio-accent)] text-[var(--studio-accent-fg)] hover:bg-[var(--studio-accent-hover)]'
-                  : 'border border-[var(--studio-border)] bg-[var(--studio-surface)] text-[var(--studio-text)] hover:bg-[var(--studio-surface-2)]'
-              }`}
-            >
-              {editorActive ? `Hide OSD (${config.toggleKey})` : `Open OSD (${config.toggleKey})`}
-            </button>
           </div>
         </div>
 
-        {/* Combined Clips Strip (only shown when 2+ clips are combined) */}
+        {/* Combined Clips Hairline Strip (only shown when 2+ clips are combined) */}
         {multiClips && (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface)] px-3 py-2 text-xs">
-            <span className="font-medium text-[var(--studio-muted)]">Combined Inputs:</span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--studio-border)] pt-3 text-xs">
+            <span className="font-medium text-[var(--studio-muted)]">Combined clips</span>
             {sources.map((src) => (
-              <div
-                key={src.id}
-                className={`inline-flex items-center gap-2 rounded border px-2 py-1 font-mono ${
-                  src.id === activeSrcIdx
-                    ? 'border-[var(--studio-accent)] bg-[var(--studio-surface-2)] text-[var(--studio-text-strong)]'
-                    : 'border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-muted)]'
-                }`}
-              >
+              <div key={src.id} className="inline-flex items-center gap-1.5 font-mono">
                 <button
                   type="button"
                   onClick={() => seekTo(0, src.id)}
-                  className="inline-flex items-center gap-1.5 text-left hover:text-[var(--studio-text-strong)]"
+                  className={`inline-flex items-center gap-1.5 border-b pb-0.5 transition-colors ${
+                    src.id === activeSrcIdx
+                      ? 'border-[var(--studio-accent)] text-[var(--studio-text-strong)] font-semibold'
+                      : 'border-transparent text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+                  }`}
                 >
-                  <span className="font-semibold text-[var(--studio-accent)]">V{src.id}</span>
+                  <span className="text-[var(--studio-accent)]">V{src.id}</span>
                   <span>{src.filename}</span>
-                  <span className="opacity-70">
-                    ({formatTimeShort(src.duration)} · {src.width}×{src.height})
+                  <span className="tabular-nums opacity-75">
+                    {formatTimeShort(src.duration)} · {src.width}×{src.height}
                   </span>
                 </button>
                 {src.id > 1 && (
@@ -2145,15 +2363,15 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                 )}
               </div>
             ))}
-            <span className="ml-auto text-[11px] text-[var(--studio-muted)]">
-              Drag any timeline block left/right to rearrange clip & section order
+            <span className="ml-auto font-sans text-[11px] text-[var(--studio-muted)]">
+              Drag timeline blocks horizontally to reorder clips
             </span>
           </div>
         )}
       </div>
 
-      {/* Simulated mpv Window Stage (renders at exact chosen window aspect ratio & size) */}
-      <div className="flex justify-center rounded-lg border border-[var(--studio-border)] bg-[var(--studio-stage)] p-4">
+      {/* Simulated mpv Window Stage (single-elevation focal surface) */}
+      <div className="flex justify-center">
         <div
           ref={stageRef}
           style={{
@@ -2161,27 +2379,43 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             maxWidth: '100%',
             aspectRatio: `${winPreset.w} / ${winPreset.h}`,
           }}
-          className="relative overflow-hidden rounded-md border border-[var(--studio-border)] bg-[#080A0F] select-none shadow-lg"
+          className="relative overflow-hidden rounded-lg border border-[var(--studio-border)] bg-[#080A0F] select-none shadow-sm"
         >
-          {currentSource.url ? (
-            <video
-              key={currentSource.id}
-              ref={videoRef}
-              src={currentSource.url}
-              playsInline
-              className="h-full w-full object-contain bg-black"
-            />
-          ) : (
-            <canvas
-              ref={canvasRef}
-              width={winPreset.w}
-              height={winPreset.h}
-              className="h-full w-full block"
-            />
-          )}
+          <div
+            style={{
+              height: `${
+                100 -
+                (editorActive && avoidOverlap
+                  ? clamp(
+                      ((L.canvasH - Math.max(0, L.panelY - 4)) / Math.max(1, L.canvasH)) * 100,
+                      0,
+                      65
+                    )
+                  : 0)
+              }%`,
+            }}
+            className="relative w-full bg-black transition-[height] duration-150 ease-out"
+          >
+            {currentSource.url ? (
+              <video
+                key={currentSource.id}
+                ref={videoRef}
+                src={currentSource.url}
+                playsInline
+                className="h-full w-full object-contain bg-black"
+              />
+            ) : (
+              <canvas
+                ref={canvasRef}
+                width={winPreset.w}
+                height={winPreset.h}
+                className="h-full w-full block object-contain"
+              />
+            )}
+          </div>
 
-          {/* Persistent Responsive Export Status Badge */}
-          {exportBadge && (
+          {/* Persistent Responsive Export Status Badge (when dock is closed) */}
+          {!editorActive && exportBadge && (
             <svg
               viewBox={`0 0 ${L.canvasW} ${L.canvasH}`}
               className="pointer-events-none absolute inset-0 h-full w-full"
@@ -2192,7 +2426,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                   y={badgeY}
                   width={badgeW}
                   height={badgeH}
-                  rx={6}
+                  rx={4}
                   fill={palette.osdPanelBg}
                   fillOpacity={0.95}
                   stroke={
@@ -2202,11 +2436,12 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                       ? palette.osdDanger
                       : palette.osdAccent
                   }
-                  strokeWidth={1.5}
+                  strokeWidth={1}
                 />
                 <text
-                  x={badgeX + 12}
-                  y={badgeY + (badgeH < 56 ? 20 : 25)}
+                  x={badgeX + badgeW / 2}
+                  y={badgeY + badgeH / 2 + Math.max(9, btnFs) * 0.35}
+                  textAnchor="middle"
                   fill={
                     exportBadge.status === 'success'
                       ? palette.osdSuccess
@@ -2214,22 +2449,11 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                       ? palette.osdDanger
                       : palette.osdAccent
                   }
-                  fontSize={badgeW < 300 ? 12 : 14}
-                  fontWeight={600}
-                  fontFamily="Plus Jakarta Sans, sans-serif"
+                  fontSize={Math.max(9, btnFs)}
+                  fontWeight={700}
+                  fontFamily={OSD_MONO_FONT}
                 >
-                  {exportBadge.message}
-                </text>
-                <text
-                  x={badgeX + 12}
-                  y={badgeY + (badgeH < 56 ? 39 : 47)}
-                  fill={palette.osdTextMuted}
-                  fontSize={badgeW < 300 ? 10 : 12}
-                  fontFamily="JetBrains Mono, monospace"
-                >
-                  {exportBadge.outPath.length > 44
-                    ? '...' + exportBadge.outPath.slice(-41)
-                    : exportBadge.outPath}
+                  {truncateEllipsisPx(exportBadge.message, badgeW - 16, Math.max(9, btnFs))}
                 </text>
               </g>
             </svg>
@@ -2260,11 +2484,17 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                     y1="0"
                     x2="0"
                     y2="10"
-                    stroke={palette.osdTextMuted}
-                    strokeOpacity="0.28"
+                    stroke={palette.osdDanger}
+                    strokeOpacity={0.62}
                     strokeWidth="2"
                   />
                 </pattern>
+                <clipPath id="rulerClip">
+                  <rect x={L.trackX} y={L.rulerY} width={L.trackW} height={L.rulerH} />
+                </clipPath>
+                <clipPath id="timelineClip">
+                  <rect x={L.trackX} y={L.timelineY} width={L.trackW} height={L.timelineH} rx={4} />
+                </clipPath>
               </defs>
 
               {/* Outer Dock Panel */}
@@ -2272,7 +2502,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                 x={L.panelX}
                 y={L.panelY}
                 width={L.panelW}
-                height={L.panelH}
+                height={L.dockH}
                 rx={8}
                 fill={palette.osdPanelBg}
                 fillOpacity={palette.isLight ? 0.96 : 0.93}
@@ -2280,76 +2510,86 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                 strokeWidth={1.2}
               />
 
-              {/* Row 1: Section Info & Export Summary */}
+              {/* Zone 1: Header Zone (Left Info + Fixed Right Summary + 1px Divider) */}
               <text
                 x={L.trackX}
-                y={infoY}
+                y={infoY + infoFs * 0.34}
                 fill={palette.osdText}
                 fontSize={infoFs}
-                fontWeight={600}
-                fontFamily="JetBrains Mono, monospace"
+                fontWeight={700}
+                fontFamily={OSD_MONO_FONT}
               >
                 {infoLeftText}
               </text>
               <text
                 x={L.trackX + L.trackW}
-                y={infoY}
+                y={infoY + headerRightFs * 0.34}
                 textAnchor="end"
-                fill={palette.osdTextMuted}
-                fontSize={Math.max(10, infoFs - 1)}
-                fontFamily="JetBrains Mono, monospace"
+                fill={palette.osdText}
+                fillOpacity={0.62}
+                fontSize={headerRightFs}
+                fontFamily={OSD_MONO_FONT}
               >
                 {infoRightText}
               </text>
+              <line
+                x1={L.trackX}
+                y1={L.rowInfoY + L.infoH - 1}
+                x2={L.trackX + L.trackW}
+                y2={L.rowInfoY + L.infoH - 1}
+                stroke={palette.osdPanelBorder}
+                strokeOpacity={0.75}
+                strokeWidth={1}
+              />
 
-              {/* Row 2: Scrub Ruler */}
+              {/* Zone 2: Ruler Zone (8-12 ticks, mm:ss labels, 2px tick marks at bottom) */}
               <rect
                 x={L.trackX}
                 y={L.rulerY}
                 width={L.trackW}
                 height={L.rulerH}
-                rx={3}
-                fill={palette.osdTrackBg}
+                fill="transparent"
                 className="cursor-ew-resize"
               />
-              {(() => {
-                const ticks = L.tier === 'full' ? 8 : L.tier === 'compact' ? 4 : 2;
-                const rulerFs = L.tightH ? 9.5 : L.tier === 'full' ? 11 : 10;
-                return Array.from({ length: ticks + 1 }).map((_, i) => {
-                  const frac = i / ticks;
-                  const tx = L.trackX + frac * L.trackW;
-                  const anchor = i === 0 ? 'start' : i === ticks ? 'end' : 'middle';
-                  const lbl =
-                    L.tier === 'mini'
-                      ? formatTimeShort(frac * dispDur)
-                      : formatTime(frac * dispDur);
-                  return (
-                    <g key={i} className="pointer-events-none">
-                      <line
-                        x1={tx}
-                        y1={L.rulerY + L.rulerH - 4}
-                        x2={tx}
-                        y2={L.rulerY + L.rulerH}
-                        stroke={palette.osdTextMuted}
-                        strokeOpacity={0.7}
-                        strokeWidth={1}
-                      />
-                      <text
-                        x={tx}
-                        y={L.rulerY + L.rulerH - 5}
-                        textAnchor={anchor}
-                        fill={palette.osdTextMuted}
-                        fontSize={rulerFs}
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {lbl}
-                      </text>
-                    </g>
-                  );
-                });
-              })()}
+              <g clipPath="url(#rulerClip)" className="pointer-events-none">
+                {(() => {
+                  const ticks = L.ticks;
+                  const rulerFs = Math.max(8, L.fontSz - 8);
+                  const labelCy = L.rulerY + Math.max(2, Math.floor((L.rulerH - 3) / 2));
+                  return Array.from({ length: ticks + 1 }).map((_, i) => {
+                    const frac = i / ticks;
+                    const tx = L.trackX + frac * L.trackW;
+                    const anchor = i === 0 ? 'start' : i === ticks ? 'end' : 'middle';
+                    const lbl = formatTimeShort(frac * dispDur);
+                    return (
+                      <g key={i}>
+                        <line
+                          x1={tx}
+                          y1={L.rulerY + L.rulerH - 2}
+                          x2={tx}
+                          y2={L.rulerY + L.rulerH}
+                          stroke={palette.osdText}
+                          strokeOpacity={0.62}
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={tx}
+                          y={labelCy + rulerFs * 0.34}
+                          textAnchor={anchor}
+                          fill={palette.osdText}
+                          fillOpacity={0.62}
+                          fontSize={rulerFs}
+                          fontFamily={OSD_MONO_FONT}
+                        >
+                          {lbl}
+                        </text>
+                      </g>
+                    );
+                  });
+                })()}
+              </g>
 
-              {/* Row 3: Arranged Multi-Section Timeline Track */}
+              {/* Zone 3: Timeline Zone (4px rounded, 1px border, all children clipped) */}
               <rect
                 x={L.trackX}
                 y={L.timelineY}
@@ -2361,252 +2601,215 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                 strokeWidth={1}
               />
 
-              {(() => {
-                const isReordering = dragging?.kind === 'reorder';
-                const draggedIdx = isReordering ? dragging.secIdx : -1;
+              <g clipPath="url(#timelineClip)">
+                {(() => {
+                  const isReordering = dragging?.kind === 'reorder';
+                  const draggedIdx = isReordering ? dragging.secIdx : -1;
+                  const blkFs = Math.max(8, L.fontSz - 8);
+                  const kfH = Math.max(4, Math.floor(L.timelineH * 0.25));
+                  const kfY = L.timelineY + L.timelineH - kfH;
 
-                return (
-                  <>
-                    {slots.map((sl) => {
-                      const sec = sl.sec;
-                      const idx = sl.idx;
-                      const sx = timeToX(sl.slotStart, dispDur);
-                      const ex = timeToX(sl.slotEnd, dispDur);
-                      const sw = Math.max(4, ex - sx);
-                      const isActive = idx === safeActiveIdx;
-                      const isDragged = isReordering && idx === draggedIdx;
+                  return (
+                    <>
+                      {/* Pass 1: Section Blocks + CUT Diagonal Hatch */}
+                      {slots.map((sl) => {
+                        const sec = sl.sec;
+                        const idx = sl.idx;
+                        const rawSx = timeToX(sl.slotStart, dispDur);
+                        const rawEx = timeToX(sl.slotEnd, dispDur);
+                        const sw = Math.max(2, rawEx - rawSx);
+                        const sx = Math.min(rawSx, L.trackX + L.trackW - sw);
+                        const isActive = idx === safeActiveIdx;
+                        const isDragged = isReordering && idx === draggedIdx;
 
-                      let fill = palette.osdSegNormal;
-                      if (sec.excluded) fill = palette.osdSegExcluded;
-                      else if (sec.speed > 1.005) fill = palette.osdSegFast;
-                      else if (sec.speed < 0.995) fill = palette.osdSegSlow;
+                        let fill = palette.osdSegNormal;
+                        if (sec.excluded) fill = palette.osdSegExcluded;
+                        else if (sec.speed > 1.005) fill = palette.osdSegFast;
+                        else if (sec.speed < 0.995) fill = palette.osdSegSlow;
 
-                      const badge = sec.excluded ? 'CUT' : formatSpeed(sec.speed);
-                      const clipPrefix = multiClips ? `V${sl.srcIdx}·` : '';
-                      const gripPad = Math.max(6, Math.floor(L.timelineH * 0.24));
-                      const r = Math.min(3, Math.floor(sw / 2));
+                        const r = Math.min(2, Math.floor(sw / 2));
 
-                      return (
-                        <g key={sec.id}>
-                          <rect
-                            x={sx}
-                            y={L.timelineY + 2}
-                            width={sw}
-                            height={L.timelineH - 4}
-                            rx={r}
-                            fill={fill}
-                            fillOpacity={isDragged ? 0.35 : sec.excluded ? 0.72 : 0.9}
-                            stroke={isActive ? palette.osdActiveBorder : palette.osdPanelBg}
-                            strokeWidth={isActive ? 2 : 1}
-                            className={isReordering ? 'cursor-grabbing' : 'cursor-grab'}
-                          />
-                          {sec.excluded && (
+                        return (
+                          <g key={`blk-${sec.id}`}>
                             <rect
                               x={sx}
-                              y={L.timelineY + 2}
+                              y={L.timelineY + 1}
                               width={sw}
-                              height={L.timelineH - 4}
+                              height={L.timelineH - 2}
                               rx={r}
-                              fill="url(#excludedHatch)"
-                              className="pointer-events-none"
+                              fill={fill}
+                              fillOpacity={isDragged ? 0.45 : sec.excluded ? 0.9 : 0.9}
+                              stroke={isActive ? palette.osdActiveBorder : palette.osdPanelBg}
+                              strokeWidth={isActive ? 2 : 1}
+                              className={isReordering ? 'cursor-grabbing' : 'cursor-grab'}
                             />
-                          )}
-                          {sw >= 14 && L.timelineH >= 24 && (
-                            <>
+                            {sec.excluded && (
                               <rect
-                                x={sx + 2}
-                                y={L.timelineY + gripPad}
-                                width={3}
-                                height={L.timelineH - gripPad * 2}
-                                rx={1}
-                                fill={isActive ? palette.osdActiveBorder : palette.osdTextMuted}
-                                fillOpacity={isActive ? 0.95 : 0.45}
-                                className="cursor-ew-resize"
+                                x={sx}
+                                y={L.timelineY + 1}
+                                width={sw}
+                                height={L.timelineH - 2}
+                                rx={r}
+                                fill="url(#excludedHatch)"
+                                className="pointer-events-none"
                               />
-                              <rect
-                                x={ex - 5}
-                                y={L.timelineY + gripPad}
-                                width={3}
-                                height={L.timelineH - gripPad * 2}
-                                rx={1}
-                                fill={isActive ? palette.osdActiveBorder : palette.osdTextMuted}
-                                fillOpacity={isActive ? 0.95 : 0.45}
-                                className="cursor-ew-resize"
-                              />
-                            </>
-                          )}
-                          {sw >= 74 && L.timelineH >= 40 ? (
-                            <g className="pointer-events-none">
-                              <text
-                                x={sx + sw / 2}
-                                y={L.timelineY + L.timelineH / 2 - 2}
-                                textAnchor="middle"
-                                fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
-                                fontSize={L.tier === 'full' ? 13 : 12}
-                                fontWeight={700}
-                                fontFamily="JetBrains Mono, monospace"
-                              >
-                                {`${clipPrefix}#${idx + 1} ${badge}`}
-                              </text>
-                              <text
-                                x={sx + sw / 2}
-                                y={L.timelineY + L.timelineH / 2 + 13}
-                                textAnchor="middle"
-                                fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
-                                fillOpacity={0.78}
-                                fontSize={10}
-                                fontFamily="JetBrains Mono, monospace"
-                              >
-                                {formatTime((sec.endTime - sec.startTime) / sec.speed)}
-                              </text>
-                            </g>
-                          ) : sw >= 30 ? (
-                            <text
-                              x={sx + sw / 2}
-                              y={L.timelineY + L.timelineH / 2 + 4}
-                              textAnchor="middle"
-                              fill={sec.excluded ? palette.osdTextMuted : palette.osdText}
-                              fontSize={L.tier === 'mini' ? 11 : 12}
-                              fontWeight={700}
-                              fontFamily="JetBrains Mono, monospace"
-                              className="pointer-events-none"
-                            >
-                              {multiClips && sw >= 48 ? `${clipPrefix}${badge}` : badge}
-                            </text>
-                          ) : null}
-                        </g>
-                      );
-                    })}
-
-                    {/* Keyframe Ticks (mapped through arranged timeline slots) */}
-                    <g className="pointer-events-none">
-                      {slots.map((sl) => {
-                        const sObj = sources[(sl.srcIdx ?? 1) - 1] ?? currentSource;
-                        const kfs = sObj.keyframes;
-                        const tickH = Math.min(9, Math.floor(L.timelineH * 0.22));
-                        return kfs.map((kf, ki) => {
-                          if (kf < sl.sec.startTime || kf > sl.sec.endTime) return null;
-                          const tlKf = sl.slotStart + (kf - sl.sec.startTime);
-                          const kx = timeToX(tlKf, dispDur);
-                          return (
-                            <g key={`${sl.idx}-${ki}`}>
-                              <line
-                                x1={kx}
-                                y1={L.timelineY + 1}
-                                x2={kx}
-                                y2={L.timelineY + 1 + tickH}
-                                stroke={palette.osdKeyframe}
-                                strokeOpacity={0.8}
-                                strokeWidth={1.2}
-                              />
-                              <line
-                                x1={kx}
-                                y1={L.timelineY + L.timelineH - 1 - tickH}
-                                x2={kx}
-                                y2={L.timelineY + L.timelineH - 1}
-                                stroke={palette.osdKeyframe}
-                                strokeOpacity={0.8}
-                                strokeWidth={1.2}
-                              />
-                            </g>
-                          );
-                        });
+                            )}
+                          </g>
+                        );
                       })}
-                    </g>
 
-                    {/* Drag-to-Reorder drop insertion indicator & floating ghost block */}
-                    {isReordering && dragging.kind === 'reorder' && slots[dragging.dropIdx] && (
+                      {/* Pass 2: Keyframe Ticks (2px wide, bottom 25%, BEHIND block labels) */}
                       <g className="pointer-events-none">
-                        {(() => {
-                          const targetSl = slots[dragging.dropIdx];
-                          const dropX =
-                            dragging.dropIdx > dragging.secIdx
-                              ? timeToX(targetSl.slotEnd, dispDur)
-                              : timeToX(targetSl.slotStart, dispDur);
-                          const ghostW = clamp(
-                            dragging.ghostW || 80,
-                            64,
-                            Math.min(180, L.trackW * 0.4)
-                          );
-                          const ghostX = clamp(
-                            (hoverOsd?.x ?? dropX) - ghostW / 2,
-                            L.trackX,
-                            L.trackX + L.trackW - ghostW
-                          );
-                          return (
-                            <>
+                        {slots.map((sl) => {
+                          const sObj = sources[(sl.srcIdx ?? 1) - 1] ?? currentSource;
+                          const kfs = sObj.keyframes;
+                          const rawSx = timeToX(sl.slotStart, dispDur);
+                          const rawEx = timeToX(sl.slotEnd, dispDur);
+                          const sw = Math.max(2, rawEx - rawSx);
+                          const sx = Math.min(rawSx, L.trackX + L.trackW - sw);
+                          return kfs.map((kf, ki) => {
+                            if (kf < sl.sec.startTime || kf > sl.sec.endTime) return null;
+                            const tlKf = sl.slotStart + (kf - sl.sec.startTime);
+                            const kx = timeToX(tlKf, dispDur);
+                            if (kx < sx || kx > sx + sw) return null;
+                            return (
+                              <rect
+                                key={`kf-${sl.idx}-${ki}`}
+                                x={kx - 1}
+                                y={kfY}
+                                width={2}
+                                height={kfH}
+                                fill={palette.osdKeyframe}
+                                fillOpacity={0.75}
+                              />
+                            );
+                          });
+                        })}
+                      </g>
+
+                      {/* Pass 3: Section Block Labels (centered, font_sz - 8, alpha 0x10) */}
+                      <g className="pointer-events-none">
+                        {slots.map((sl) => {
+                          const sec = sl.sec;
+                          const idx = sl.idx;
+                          const rawSx = timeToX(sl.slotStart, dispDur);
+                          const rawEx = timeToX(sl.slotEnd, dispDur);
+                          const sw = Math.max(2, rawEx - rawSx);
+                          const sx = Math.min(rawSx, L.trackX + L.trackW - sw);
+                          const cy = L.timelineY + L.timelineH / 2;
+                          const lineOffset = Math.max(6, Math.floor(blkFs * 0.68));
+                          const badge = sec.excluded ? 'CUT' : formatSpeed(sec.speed);
+
+                          if (sw >= 70) {
+                            const l1 = truncateEllipsisPx(`#${idx + 1} ${badge}`, sw - 6, blkFs);
+                            const l2 = truncateEllipsisPx(
+                              formatTime((sec.endTime - sec.startTime) / sec.speed),
+                              sw - 6,
+                              blkFs
+                            );
+                            return (
+                              <g key={`lbl-${sec.id}`}>
+                                <text
+                                  x={sx + sw / 2}
+                                  y={cy - lineOffset + blkFs * 0.34}
+                                  textAnchor="middle"
+                                  fill={palette.osdText}
+                                  fillOpacity={0.94}
+                                  fontSize={blkFs}
+                                  fontWeight={700}
+                                  fontFamily={OSD_MONO_FONT}
+                                >
+                                  {l1}
+                                </text>
+                                <text
+                                  x={sx + sw / 2}
+                                  y={cy + lineOffset + blkFs * 0.34}
+                                  textAnchor="middle"
+                                  fill={palette.osdText}
+                                  fillOpacity={0.94}
+                                  fontSize={blkFs}
+                                  fontFamily={OSD_MONO_FONT}
+                                >
+                                  {l2}
+                                </text>
+                              </g>
+                            );
+                          }
+                          if (sw >= 16) {
+                            return (
+                              <text
+                                key={`lbl-${sec.id}`}
+                                x={sx + sw / 2}
+                                y={cy + blkFs * 0.34}
+                                textAnchor="middle"
+                                fill={palette.osdText}
+                                fillOpacity={0.94}
+                                fontSize={blkFs}
+                                fontWeight={700}
+                                fontFamily={OSD_MONO_FONT}
+                              >
+                                {`#${idx + 1}`}
+                              </text>
+                            );
+                          }
+                          return null;
+                        })}
+                      </g>
+
+                      {/* Drag-to-Reorder drop insertion indicator */}
+                      {isReordering && dragging.kind === 'reorder' && slots[dragging.dropIdx] && (
+                        <g className="pointer-events-none">
+                          {(() => {
+                            const targetSl = slots[dragging.dropIdx];
+                            const dropX =
+                              dragging.dropIdx > dragging.secIdx
+                                ? timeToX(targetSl.slotEnd, dispDur)
+                                : timeToX(targetSl.slotStart, dispDur);
+                            return (
                               <rect
                                 x={dropX - 2}
-                                y={L.timelineY - 4}
+                                y={L.timelineY}
                                 width={4}
-                                height={L.timelineH + 8}
+                                height={L.timelineH}
                                 rx={1}
                                 fill={palette.osdAccent}
                                 stroke={palette.osdActiveBorder}
                                 strokeWidth={1}
                               />
-                              <rect
-                                x={ghostX}
-                                y={L.timelineY - 2}
-                                width={ghostW}
-                                height={L.timelineH + 4}
-                                rx={4}
-                                fill={palette.osdAccent}
-                                fillOpacity={0.85}
-                                stroke={palette.osdActiveBorder}
-                                strokeWidth={1.5}
-                              />
-                              <text
-                                x={ghostX + ghostW / 2}
-                                y={L.timelineY + L.timelineH / 2 + 4}
-                                textAnchor="middle"
-                                fill={palette.osdActiveText}
-                                fontSize={11}
-                                fontWeight={700}
-                                fontFamily="JetBrains Mono, monospace"
-                              >
-                                {`#${dragging.secIdx + 1} -> Pos #${dragging.dropIdx + 1}`}
-                              </text>
-                            </>
-                          );
-                        })()}
-                      </g>
-                    )}
+                            );
+                          })()}
+                        </g>
+                      )}
+                    </>
+                  );
+                })()}
+              </g>
 
-                    {/* Playhead mapped onto arranged timeline */}
-                    {dispDur > 0 &&
-                      (() => {
-                        const tlPos = sourceToTimeline(timePos, safeActiveIdx);
-                        const px = timeToX(tlPos, dispDur);
-                        const isScrubbing = dragging?.kind === 'scrub';
-                        const phHover =
-                          isScrubbing ||
-                          (hoverOsd !== null &&
-                            Math.abs(hoverOsd.x - px) <= 12 &&
-                            hoverOsd.y >= L.rulerY - 10 &&
-                            hoverOsd.y <= L.timelineY + L.timelineH + 4);
-                        const capW = phHover ? 7 : 6;
-                        return (
-                          <g className="pointer-events-none">
-                            <line
-                              x1={px}
-                              y1={L.rulerY}
-                              x2={px}
-                              y2={L.timelineY + L.timelineH + 4}
-                              stroke={palette.osdPlayhead}
-                              strokeWidth={phHover ? 3 : 2}
-                            />
-                            <polygon
-                              points={`${px - capW},${L.rulerY - 4} ${px + capW},${L.rulerY - 4} ${
-                                px + capW
-                              },${L.rulerY + 2} ${px},${L.rulerY + 9} ${px - capW},${L.rulerY + 2}`}
-                              fill={palette.osdPlayhead}
-                              stroke={phHover ? palette.osdActiveBorder : palette.osdPanelBg}
-                              strokeWidth={1}
-                            />
-                          </g>
-                        );
-                      })()}
+              {/* Playhead: 5px radius cap in Ruler + 2px vertical line through Timeline */}
+              {dispDur > 0 &&
+                (() => {
+                  const tlPos = sourceToTimeline(timePos, safeActiveIdx);
+                  const px = timeToX(tlPos, dispDur);
+                  return (
+                    <g className="pointer-events-none">
+                      <circle
+                        cx={px}
+                        cy={L.rulerY + 5}
+                        r={5}
+                        fill={palette.osdPlayhead}
+                        clipPath="url(#rulerClip)"
+                      />
+                      <line
+                        x1={px}
+                        y1={L.rulerY + 5}
+                        x2={px}
+                        y2={L.timelineY + L.timelineH}
+                        stroke={palette.osdPlayhead}
+                        strokeWidth={2}
+                      />
+                    </g>
+                  );
+                })()}
 
                     {/* Hover Timestamp Tooltip (floats cleanly above dock) */}
                     {hoverInfo && (
@@ -2622,7 +2825,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                         />
                         {(() => {
                           const text =
-                            isReordering && dragging?.kind === 'reorder'
+                            dragging?.kind === 'reorder'
                               ? `Drop #${dragging.secIdx + 1} -> Pos #${dragging.dropIdx + 1}`
                               : `${formatTime(hoverInfo.time, true)}${
                                   hoverInfo.snapped ? ' [KF]' : ''
@@ -2631,18 +2834,18 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                                     ? ` · ${multiClips ? `V${hoverInfo.srcIdx} ` : ''}#${hoverInfo.secNum}`
                                     : ''
                                 }`;
-                          const tipFs = L.tier === 'mini' ? 11 : 12;
+                          const tipFs = L.tier === 'mini' ? 10 : 12;
                           const tw = Math.min(
                             L.trackW,
-                            Math.max(122, Math.round(text.length * tipFs * 0.64 + 18))
+                            Math.max(122, Math.round(text.length * tipFs * 0.62 + 16))
                           );
-                          const th = L.tier === 'mini' ? 20 : 23;
+                          const th = L.tier === 'mini' ? 20 : 22;
                           const tx = clamp(
                             hoverInfo.x - tw / 2,
                             L.trackX,
                             L.trackX + L.trackW - tw
                           );
-                          const ty = Math.max(4, L.panelY - th - 5);
+                          const ty = Math.max(4, L.panelY - th - 4);
                           return (
                             <>
                               <rect
@@ -2666,7 +2869,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                                 }
                                 fontSize={tipFs}
                                 fontWeight={600}
-                                fontFamily="JetBrains Mono, monospace"
+                                fontFamily={OSD_MONO_FONT}
                               >
                                 {text}
                               </text>
@@ -2675,11 +2878,8 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                         })()}
                       </g>
                     )}
-                  </>
-                );
-              })()}
 
-              {/* Proportional Flex Button Rows */}
+              {/* Fixed 2-Row Grid Action Bar */}
               {buttonRows.map((row, rIdx) => (
                 <g key={rIdx}>
                   {row.items.map((btn) => (
@@ -2700,6 +2900,50 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
                   ))}
                 </g>
               ))}
+
+              {/* Zone 5: Status Badge Zone (own row below action bar, bottom-right) */}
+              {L.hasStatus && exportBadge && (
+                <g className="pointer-events-none">
+                  {(() => {
+                    const stW = Math.min(Math.max(220, L.btnW * 2 + L.btnGap), L.trackW);
+                    const stX = L.trackX + L.trackW - stW;
+                    const stY = L.statusY;
+                    const stH = L.btnH;
+                    const stCol =
+                      exportBadge.status === 'success'
+                        ? palette.osdSuccess
+                        : exportBadge.status === 'error'
+                        ? palette.osdDanger
+                        : palette.osdAccent;
+                    return (
+                      <>
+                        <rect
+                          x={stX}
+                          y={stY}
+                          width={stW}
+                          height={stH}
+                          rx={4}
+                          fill={palette.osdPanelBg}
+                          stroke={stCol}
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={stX + stW - 8}
+                          y={stY + stH / 2 + btnFs * 0.34}
+                          textAnchor="end"
+                          fill={stCol}
+                          fillOpacity={0.94}
+                          fontSize={btnFs}
+                          fontWeight={700}
+                          fontFamily={OSD_MONO_FONT}
+                        >
+                          {truncateEllipsisPx(exportBadge.message, stW - 16, btnFs)}
+                        </text>
+                      </>
+                    );
+                  })()}
+                </g>
+              )}
 
               {/* In-OSD Responsive Help & Reference Modal */}
               {helpOpen && (
@@ -2768,7 +3012,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         <div className="lg:col-span-7 flex flex-col rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)]">
           <div className="flex items-center justify-between gap-4 border-b border-[var(--studio-border)] px-5 py-3.5">
             <div>
-              <h2 className="text-sm font-semibold text-[var(--studio-text-strong)]">
+              <h2 className="font-display text-sm font-semibold text-[var(--studio-text-strong)]">
                 Generated FFmpeg Export Command
               </h2>
               <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
@@ -2793,7 +3037,7 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             <button
               type="button"
               onClick={handleCopyCmd}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3 py-1.5 text-xs font-medium text-[var(--studio-text)] transition-colors hover:bg-[var(--studio-surface-2)] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-3.5 py-2 text-xs font-medium text-[var(--studio-text)] transition-colors hover:bg-[var(--studio-surface-2)] whitespace-nowrap shrink-0"
             >
               {copiedCmd ? (
                 <>
@@ -2809,20 +3053,20 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
             </button>
           </div>
 
-          <div className="flex-1 p-5 space-y-4">
-            <pre className="overflow-x-auto rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-4 font-mono text-xs leading-relaxed text-[var(--studio-text)] whitespace-pre-wrap break-all">
+          <div className="flex-1 divide-y divide-[var(--studio-border)]">
+            <pre className="overflow-x-auto bg-[var(--studio-stage)] p-5 font-mono text-xs leading-relaxed text-[var(--studio-text)] whitespace-pre-wrap break-all">
               {exportPlan.commandString}
             </pre>
 
             {exportPlan.filterComplex && (
-              <div>
-                <div className="mb-1.5 text-xs font-medium text-[var(--studio-muted)]">
+              <div className="p-5 space-y-2">
+                <div className="text-xs font-medium text-[var(--studio-muted)]">
                   Filtergraph stages (-filter_complex)
                 </div>
-                <div className="rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] p-3 font-mono text-[11.5px] leading-relaxed text-[var(--studio-subtle)] space-y-1">
+                <div className="font-mono text-xs leading-relaxed text-[var(--studio-subtle)] space-y-1.5">
                   {exportPlan.filterComplex.split(';').map((stage, idx) => (
                     <div key={idx} className="break-all">
-                      <span className="mr-2 select-none text-[var(--studio-muted)] opacity-60">
+                      <span className="mr-2.5 select-none tabular-nums text-[var(--studio-muted)] opacity-60">
                         {String(idx + 1).padStart(2, '0')}
                       </span>
                       {stage}
@@ -2835,14 +3079,13 @@ export function MpvSimulator({ config, onCycleTheme }: MpvSimulatorProps) {
         </div>
 
         <div className="lg:col-span-5 flex flex-col rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface)]">
-          <div className="flex items-center justify-between gap-4 border-b border-[var(--studio-border)] px-5 py-3.5">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--studio-text-strong)]">Timeline Sections</h2>
-              <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
-                Drag blocks on the timeline or use arrows to arrange playback & export order
-              </p>
-            </div>
-            <Film className="h-4 w-4 text-[var(--studio-muted)] shrink-0" />
+          <div className="border-b border-[var(--studio-border)] px-5 py-3.5">
+            <h2 className="font-display text-sm font-semibold text-[var(--studio-text-strong)]">
+              Timeline Sections
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
+              Drag blocks on the timeline or use arrows to arrange playback &amp; export order
+            </p>
           </div>
 
           <div className="overflow-x-auto">
@@ -2969,7 +3212,7 @@ interface OsdButtonProps {
   fontSize: number;
   active?: boolean;
   disabled?: boolean;
-  variant?: 'default' | 'primary' | 'danger' | 'success';
+  variant?: 'default' | 'primary' | 'danger' | 'dangerSoft' | 'success';
   palette: ThemePalette;
   onClick: () => void;
 }
@@ -2989,36 +3232,38 @@ function OsdButton({
 }: OsdButtonProps) {
   const [hovered, setHovered] = useState(false);
 
-  let fill = palette.osdBtnBg;
-  let stroke = palette.osdPanelBorder;
+  let fill = palette.osdPanelBg;
+  let stroke = palette.osdSegExcluded;
+  let strokeW = 1;
   let textFill = palette.osdText;
-  let textOpacity = 1;
+  let textOpacity = 0.94;
+  let isBold = false;
 
   if (disabled) {
-    fill = palette.osdTrackBg;
-    stroke = palette.osdPanelBorder;
-    textFill = palette.osdTextMuted;
-    textOpacity = 0.52;
-  } else if (active) {
-    fill = palette.osdAccent;
-    stroke = palette.osdAccent;
-    textFill = palette.osdActiveText;
+    fill = palette.osdSegExcluded;
+    strokeW = 0;
+    textFill = palette.osdText;
+    textOpacity = 0.5;
   } else if (variant === 'primary') {
     fill = hovered ? palette.osdAccentHover : palette.osdAccent;
-    stroke = fill;
-    textFill = palette.osdActiveText;
-  } else if (variant === 'danger') {
-    fill = hovered ? palette.osdDangerHover : palette.osdDanger;
-    stroke = fill;
-    textFill = '#FFFFFF';
-  } else if (variant === 'success') {
-    fill = hovered ? '#22C55E' : palette.osdSuccess;
-    stroke = fill;
-    textFill = '#FFFFFF';
+    strokeW = 0;
+    textFill = palette.osdPanelBg;
+    textOpacity = 0.94;
+    isBold = true;
+  } else if (active) {
+    fill = palette.osdAccent;
+    strokeW = 0;
+    textFill = palette.osdPanelBg;
+    textOpacity = 0.94;
   } else if (hovered) {
-    fill = palette.osdBtnHover;
+    fill = palette.osdPanelBg;
     stroke = palette.osdAccent;
+    strokeW = 1;
+    textFill = palette.osdText;
+    textOpacity = 0.94;
   }
+
+  const clippedLabel = truncateEllipsisPx(label, Math.max(12, w - 8), fontSize);
 
   return (
     <g
@@ -3037,21 +3282,21 @@ function OsdButton({
         height={h}
         rx={4}
         fill={fill}
-        stroke={stroke}
-        strokeWidth={1}
+        stroke={strokeW > 0 ? stroke : 'none'}
+        strokeWidth={strokeW}
       />
       <text
         x={x + w / 2}
-        y={y + h / 2 + fontSize * 0.35}
+        y={y + h / 2 + fontSize * 0.34}
         textAnchor="middle"
         fill={textFill}
         fillOpacity={textOpacity}
         fontSize={fontSize}
-        fontWeight={active || variant === 'primary' ? 700 : 500}
-        fontFamily="Plus Jakarta Sans, sans-serif"
+        fontWeight={isBold ? 700 : 500}
+        fontFamily={OSD_MONO_FONT}
         className="pointer-events-none"
       >
-        {label}
+        {clippedLabel}
       </text>
     </g>
   );
@@ -3118,7 +3363,7 @@ function OsdHelpModal({
   const shortcuts: Array<[string, string]> = [
     [`${config.toggleKey} / Esc`, 'Toggle editor / close help'],
     [`${config.helpKey} / ? / F1`, 'Open or close this help page'],
-    [config.themeKey, 'Cycle OSD color theme preset'],
+    [`${config.themeKey} / ${config.avoidOverlapKey}`, 'Cycle theme / Toggle no-overlap video'],
     [config.joinKey, 'Add / combine another video clip'],
     [`${config.moveLeftKey} / ->`, 'Move active section earlier / later'],
     [config.splitKey, 'Split section at playhead'],
@@ -3140,24 +3385,25 @@ function OsdHelpModal({
   const guideEntries: Array<
     { heading: string } | { label: string; text: string }
   > = [
-    { heading: 'MOUSE, ARRANGE & SCRUB' },
-    { label: 'Drag section', text: 'Drag any block left/right to rearrange order' },
-    { label: 'Click / Scrub', text: 'Click section, drag red cap/ruler, or wheel' },
-    { label: 'Drag edge', text: 'Resize In/Out handle (links adjacent cuts)' },
-    { heading: 'COMBINE VIDEOS & SMART EXPORT' },
-    { label: 'Combine (+Vid)', text: 'Press j or drag 2nd video onto mpv playlist' },
-    { label: 'Auto Match', text: 'Normalizes resolution, FPS & silent audio' },
-    { label: 'Lossless Copy', text: 'Single 1.0x cut copies stream (+auto fallback)' },
-    { heading: 'PORTABLE TOOLS & STATUS' },
-    { label: 'ffmpeg', text: `${binMode} · encoder: ${config.videoEncoder}` },
-    { label: 'Clips & KF', text: `${sourcesCount} video clip(s) · ${keyframesCount} KF` },
+    { heading: 'Mouse & Timeline' },
+    { label: 'Drag section', text: 'Drag block body horizontally to rearrange' },
+    { label: 'Drag edge', text: 'Resize boundary (keeps cut part visible)' },
+    { label: 'Playhead/Wheel', text: 'Drag red cap/ruler or wheel (Shift=1f)' },
+    { label: 'Combine clips', text: 'Press j (+Vid) to append & arrange 2+ videos' },
+    { heading: 'Export & Preview' },
+    { label: 'Lossless Copy', text: '1.0x keyframe-aligned cut copies stream' },
+    { label: 'All Formats', text: 'Normalizes mixed resolutions & audio' },
+    { label: 'Live Preview', text: 'Switches clips & skips cuts automatically' },
+    { heading: 'Environment & Paths' },
+    { label: 'ffmpeg', text: `${binMode} · ${sourcesCount} clip(s) · ${config.videoEncoder}` },
+    { label: 'ffprobe/play', text: `${binMode} · ${keyframesCount} keyframes loaded` },
     { label: 'Output', text: outDesc },
   ];
 
   const renderShortcuts = (x: number, y: number, w: number, h: number, showHeading: boolean) => {
     let curY = y;
     let availH = h;
-    const headH = showHeading ? Math.max(16, Math.min(22, Math.floor(h * 0.08))) : 0;
+    const headH = showHeading ? Math.max(18, Math.min(24, Math.floor(h * 0.085))) : 0;
     if (showHeading) {
       curY += headH + 2;
       availH = Math.max(40, h - headH - 2);
@@ -3165,11 +3411,10 @@ function OsdHelpModal({
     const rowH = availH / shortcuts.length;
     const fs = clamp(Math.floor(rowH * 0.54), 9, 13);
     const keyFs = clamp(fs - 1, 9, 12);
-    const badgeH = Math.max(12, Math.min(rowH - 3, keyFs + 7));
-    const badgeW = clamp(Math.floor(w * 0.31), 66, 122);
-    const badgeMaxChars = Math.max(7, Math.floor((badgeW - 8) / (keyFs * 0.6)));
-    const descX = x + badgeW + 10;
-    const descMaxChars = Math.max(12, Math.floor((w - badgeW - 14) / (fs * 0.58)));
+    const keyW = clamp(Math.floor(w * 0.3), 66, 118);
+    const keyMaxChars = Math.max(7, Math.floor((keyW - 4) / (keyFs * 0.6)));
+    const descX = x + keyW + 10;
+    const descMaxChars = Math.max(12, Math.floor((w - keyW - 14) / (fs * 0.58)));
 
     return (
       <g>
@@ -3178,39 +3423,38 @@ function OsdHelpModal({
             x={x}
             y={y + headH / 2 + 4}
             fill={palette.osdAccent}
-            fontSize={clamp(Math.floor(headH * 0.62), 10, 12)}
+            fontSize={clamp(Math.floor(headH * 0.62), 11, 13)}
             fontWeight={700}
             fontFamily="Plus Jakarta Sans, sans-serif"
           >
-            KEYBOARD SHORTCUTS
+            Keyboard Shortcuts
           </text>
         )}
         {shortcuts.map(([k, desc], idx) => {
           const ry = curY + idx * rowH;
           const cy = ry + rowH / 2;
-          const by = cy - badgeH / 2;
           return (
             <g key={k}>
-              <rect
-                x={x}
-                y={by}
-                width={badgeW}
-                height={badgeH}
-                rx={3}
-                fill={palette.osdBtnBg}
-                stroke={palette.osdPanelBorder}
-                strokeWidth={1}
-              />
+              {idx > 0 && (
+                <line
+                  x1={x}
+                  y1={ry}
+                  x2={x + w}
+                  y2={ry}
+                  stroke={palette.osdPanelBorder}
+                  strokeOpacity={0.35}
+                  strokeWidth={1}
+                />
+              )}
               <text
-                x={x + badgeW / 2}
+                x={x}
                 y={cy + keyFs * 0.35}
-                textAnchor="middle"
                 fill={palette.osdAccent}
                 fontSize={keyFs}
                 fontWeight={700}
                 fontFamily="JetBrains Mono, monospace"
               >
-                {truncateRight(k, badgeMaxChars)}
+                {truncateRight(k, keyMaxChars)}
               </text>
               <text
                 x={descX}
@@ -3231,7 +3475,7 @@ function OsdHelpModal({
   const renderGuide = (x: number, y: number, w: number, h: number) => {
     const rowH = h / guideEntries.length;
     const fs = clamp(Math.floor(rowH * 0.54), 9, 13);
-    const headFs = clamp(fs - 1, 9, 12);
+    const headFs = clamp(fs, 10, 13);
     const lblW = clamp(Math.floor(w * 0.29), 68, 114);
     const lblMaxChars = Math.max(8, Math.floor((lblW - 6) / (fs * 0.58)));
     const valX = x + lblW + 8;
@@ -3252,7 +3496,7 @@ function OsdHelpModal({
                     x2={x + w}
                     y2={ry + 1}
                     stroke={palette.osdPanelBorder}
-                    strokeOpacity={0.75}
+                    strokeOpacity={0.7}
                     strokeWidth={1}
                   />
                 )}
@@ -3350,8 +3594,8 @@ function OsdHelpModal({
           rx={8}
           fill={palette.osdPanelBg}
           fillOpacity={0.97}
-          stroke={palette.osdAccent}
-          strokeWidth={1.5}
+          stroke={palette.osdPanelBorder}
+          strokeWidth={1.2}
         />
 
         {/* Header */}
