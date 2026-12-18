@@ -2424,6 +2424,8 @@ export function MpvSimulator({
           {!editorActive && exportBadge && (
             <svg
               viewBox={`0 0 ${L.canvasW} ${L.canvasH}`}
+              shapeRendering="geometricPrecision"
+              textRendering="geometricPrecision"
               className="pointer-events-none absolute inset-0 h-full w-full"
             >
               <g>
@@ -2469,6 +2471,8 @@ export function MpvSimulator({
           {editorActive && (
             <svg
               viewBox={`0 0 ${L.canvasW} ${L.canvasH}`}
+              shapeRendering="geometricPrecision"
+              textRendering="geometricPrecision"
               className="absolute inset-0 h-full w-full"
               onPointerMove={(e) => setHoverOsd(clientToOsd(e.clientX, e.clientY))}
               onPointerLeave={() => {

@@ -333,12 +333,15 @@ local state = {
     paused                = false,
     filepath           = nil,
 
-    -- Dynamic aspect-correct virtual OSD dimensions (1:1 square pixels)
+    -- Dynamic aspect-correct virtual OSD dimensions + high-res ASS raster target
     canvas_w           = REF_W,
     canvas_h           = REF_H,
     osd_w              = REF_W,
     osd_h              = REF_H,
     ui_scale           = 1.0,
+    render_scale       = 2.0,
+    ass_res_x          = REF_W * 2,
+    ass_res_y          = REF_H * 2,
 
     -- Multi-source & multi-section data
     sources            = {},        -- { id, path, filename, duration, width, height, fps, has_video, has_audio, video_ff_index, video_rel_index, audio_tracks, keyframes, kf_probing, kf_cmd, meta_cmd }
@@ -721,7 +724,14 @@ local function compute_canvas()
 
     local cw = math.max(320, math.floor(ow / scale + 0.5))
     local ch = math.max(160, math.floor(oh / scale + 0.5))
-    return cw, ch, ow, oh, scale
+
+    -- Supersample ASS canvas to >= 2x physical pixels (min 2560px wide, capped at 5120px)
+    -- so libass rasterizes hairline borders, Bezier circles, clips, and text razor-sharp.
+    local target_res_w = math.min(5120, math.max(2560, math.floor(ow * 2 + 0.5)))
+    local rs = clamp(target_res_w / cw, 1.5, 4.0)
+    local ass_res_x = math.floor(cw * rs + 0.5)
+    local ass_res_y = math.floor(ch * rs + 0.5)
+    return cw, ch, ow, oh, scale, rs, ass_res_x, ass_res_y
 end
 
 local function compute_tier_panel_h(spec, include_status)
@@ -735,18 +745,25 @@ local function compute_tier_panel_h(spec, include_status)
 end
 
 local function compute_layout(opt_w, opt_h)
-    local cw, ch, ow, oh, scale
+    local cw, ch, ow, oh, scale, rs, ass_res_x, ass_res_y
     if opt_w and opt_h then
         cw, ch, ow, oh, scale = opt_w, opt_h, opt_w, opt_h, 1.0
+        local target_res_w = math.min(5120, math.max(2560, math.floor(ow * 2 + 0.5)))
+        rs = clamp(target_res_w / cw, 1.5, 4.0)
+        ass_res_x = math.floor(cw * rs + 0.5)
+        ass_res_y = math.floor(ch * rs + 0.5)
     else
-        cw, ch, ow, oh, scale = compute_canvas()
+        cw, ch, ow, oh, scale, rs, ass_res_x, ass_res_y = compute_canvas()
     end
 
-    state.canvas_w = cw
-    state.canvas_h = ch
-    state.osd_w    = ow
-    state.osd_h    = oh
-    state.ui_scale = scale
+    state.canvas_w     = cw
+    state.canvas_h     = ch
+    state.osd_w        = ow
+    state.osd_h        = oh
+    state.ui_scale     = scale
+    state.render_scale = rs
+    state.ass_res_x    = ass_res_x
+    state.ass_res_y    = ass_res_y
 
     local has_status = (state.export_status ~= nil)
     local tier_idx = 1
@@ -2791,64 +2808,71 @@ end
 --------------------------------------------------------------------------------
 local function format_clip(clip)
     if not clip then return "" end
+    local rs = state.render_scale or 1.0
     return string.format(
         "\\clip(%d,%d,%d,%d)",
-        math.floor(clip[1] + 0.5),
-        math.floor(clip[2] + 0.5),
-        math.floor(clip[3] + 0.5),
-        math.floor(clip[4] + 0.5)
+        math.floor(clip[1] * rs + 0.5),
+        math.floor(clip[2] * rs + 0.5),
+        math.floor(clip[3] * rs + 0.5),
+        math.floor(clip[4] * rs + 0.5)
     )
 end
 
 local function draw_rect(ass, x, y, w, h, fill, alpha, radius, border_color, border_w, clip)
     if w <= 0 or h <= 0 then return end
+    local rs = state.render_scale or 1.0
     ass:new_event()
     ass:pos(0, 0)
-    local bw = border_w or 0
+    local bw = (border_w or 0) * rs
     local bc = border_color or opts.panel_border
     local ba = bw > 0 and "00" or "FF"
     ass:append(string.format(
-        "{%s\\an7\\bord%.1f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
+        "{%s\\an7\\bord%.2f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
         format_clip(clip), bw, fill or opts.panel_bg, alpha or "00", bc, ba
     ))
     ass:draw_start()
-    local r = radius and math.min(radius, math.floor(w / 2), math.floor(h / 2)) or 0
-    if r >= 1 then
-        ass:round_rect_cw(x, y, x + w, y + h, r)
+    local r = radius and math.min(radius, w / 2, h / 2) or 0
+    if r > 0.25 then
+        ass:round_rect_cw(x * rs, y * rs, (x + w) * rs, (y + h) * rs, r * rs)
     else
-        ass:rect_cw(x, y, x + w, y + h)
+        ass:rect_cw(x * rs, y * rs, (x + w) * rs, (y + h) * rs)
     end
     ass:draw_stop()
 end
 
 local function draw_circle(ass, cx, cy, r, fill, alpha, border_color, border_w, clip)
     if r <= 0 then return end
-    local k = 0.5522847 * r
+    local rs = state.render_scale or 1.0
+    local cx_r = cx * rs
+    local cy_r = cy * rs
+    local rr   = r * rs
+    local k    = 0.5522847 * rr
     ass:new_event()
     ass:pos(0, 0)
-    local bw = border_w or 0
+    local bw = (border_w or 0) * rs
     local bc = border_color or opts.panel_bg
     local ba = bw > 0 and "00" or "FF"
     ass:append(string.format(
-        "{%s\\an7\\bord%.1f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
+        "{%s\\an7\\bord%.2f\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&}",
         format_clip(clip), bw, fill or opts.playhead_color, alpha or "00", bc, ba
     ))
     ass:append(string.format(
         "{\\p1}m %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f b %.2f %.2f %.2f %.2f %.2f %.2f{\\p0}",
-        cx, cy - r,
-        cx + k, cy - r, cx + r, cy - k, cx + r, cy,
-        cx + r, cy + k, cx + k, cy + r, cx, cy + r,
-        cx - k, cy + r, cx - r, cy + k, cx - r, cy,
-        cx - r, cy - k, cx - k, cy - r, cx, cy - r
+        cx_r, cy_r - rr,
+        cx_r + k, cy_r - rr, cx_r + rr, cy_r - k, cx_r + rr, cy_r,
+        cx_r + rr, cy_r + k, cx_r + k, cy_r + rr, cx_r, cy_r + rr,
+        cx_r - k, cy_r + rr, cx_r - rr, cy_r + k, cx_r - rr, cy_r,
+        cx_r - rr, cy_r - k, cx_r - k, cy_r - rr, cx_r, cy_r - rr
     ))
 end
 
 local function draw_text(ass, x, y, text, size, color, align, bold, alpha, clip)
+    local rs = state.render_scale or 1.0
     ass:new_event()
-    ass:pos(x, y)
-    local fs = math.max(7, math.floor((size or 14) + 0.5))
+    ass:pos(x * rs, y * rs)
+    local fs = math.max(7, math.floor(((size or 14) * rs) + 0.5))
     ass:append(string.format(
-        "{%s\\an%d\\fn%s\\fs%d\\b%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&}%s",
+        "{%s\\an%d\\q2\\fn%s\\fs%d\\b%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&}%s",
         format_clip(clip),
         align or 7,
         opts.font_name,
@@ -3015,6 +3039,7 @@ end
 
 local function draw_excluded_hatch(ass, x, y, w, h, clip)
     if w < 3 or h < 4 then return end
+    local rs = state.render_scale or 1.0
     local step = 10
     local x1 = x
     local y1 = y
@@ -3026,7 +3051,10 @@ local function draw_excluded_hatch(ass, x, y, w, h, clip)
         local sy = y2
         local ex = x1 + d + h
         local ey = y1
-        table.insert(parts, string.format("m %.1f %.1f l %.1f %.1f l %.1f %.1f l %.1f %.1f", sx, sy, sx + 1.6, sy, ex + 1.6, ey, ex, ey))
+        table.insert(parts, string.format(
+            "m %.1f %.1f l %.1f %.1f l %.1f %.1f l %.1f %.1f",
+            sx * rs, sy * rs, (sx + 1.6) * rs, sy * rs, (ex + 1.6) * rs, ey * rs, ex * rs, ey * rs
+        ))
     end
     if #parts == 0 then return end
     ass:new_event()
@@ -3066,8 +3094,8 @@ render_status_badge = function()
 
     local L = compute_layout()
     local cw, ch = state.canvas_w, state.canvas_h
-    status_overlay.res_x = cw
-    status_overlay.res_y = ch
+    status_overlay.res_x = state.ass_res_x or cw
+    status_overlay.res_y = state.ass_res_y or ch
 
     local headline, accent = get_status_badge_payload()
     local margin = L.btn_gap
@@ -3459,8 +3487,8 @@ local function render_ui()
 
     local L = compute_layout()
     sync_video_margin(false)
-    main_overlay.res_x = state.canvas_w
-    main_overlay.res_y = state.canvas_h
+    main_overlay.res_x = state.ass_res_x or state.canvas_w
+    main_overlay.res_y = state.ass_res_y or state.canvas_h
 
     state.hitboxes     = {}
     state.layout_boxes = {}
@@ -3656,12 +3684,13 @@ local function render_ui()
                 ass:new_event()
                 ass:pos(0, 0)
                 ass:append(string.format("{%s\\an7\\bord0\\shad0\\1c&H%s&\\1a&H30&}", format_clip(kf_clip), opts.keyframe_color))
+                local kf_rs = state.render_scale or 1.0
                 ass:draw_start()
                 for _, kf in ipairs(kfs) do
                     if kf >= s.start_time and kf <= s.end_time then
                         local kx = time_to_x(sl.slot_start + (kf - s.start_time), disp_dur)
                         if (kx - last_kf_x) >= 3.0 then
-                            ass:rect_cw(kx - 1, kf_top, kx + 1, kf_bot)
+                            ass:rect_cw((kx - 1) * kf_rs, kf_top * kf_rs, (kx + 1) * kf_rs, kf_bot * kf_rs)
                             last_kf_x = kx
                         end
                     end
